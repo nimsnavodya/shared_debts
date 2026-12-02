@@ -127,12 +127,87 @@ service cloud.firestore {
       // Expenses subcollection (shared trip expenses)
       // ---------------------------------------------------------------------
       match /expenses/{expenseId} {
+        function getGroup() {
+          return get(/databases/$(database)/documents/groups/$(groupId)).data;
+        }
+
+        function groupExists() {
+          return exists(/databases/$(database)/documents/groups/$(groupId));
+        }
+
+        function shareCentsAt(p, s, i) {
+          return i < p.size() && s[p[i]] is number
+            ? math.round(s[p[i]] * 100)
+            : 0;
+        }
+
+        function validShareAt(p, s, i, baseCents) {
+          return i >= p.size() || (
+            s[p[i]] is number
+            && s[p[i]] > 0
+            && (
+              math.round(s[p[i]] * 100) == baseCents
+              || math.round(s[p[i]] * 100) == baseCents + 1
+            )
+          );
+        }
+
+        function validEqualShares(amount, p, s) {
+          let totalCents = math.round(amount * 100);
+          let n = p.size();
+          let baseCents = math.floor(totalCents / n);
+          let sumCents =
+            shareCentsAt(p, s, 0) + shareCentsAt(p, s, 1) +
+            shareCentsAt(p, s, 2) + shareCentsAt(p, s, 3) +
+            shareCentsAt(p, s, 4) + shareCentsAt(p, s, 5) +
+            shareCentsAt(p, s, 6) + shareCentsAt(p, s, 7) +
+            shareCentsAt(p, s, 8) + shareCentsAt(p, s, 9) +
+            shareCentsAt(p, s, 10) + shareCentsAt(p, s, 11) +
+            shareCentsAt(p, s, 12) + shareCentsAt(p, s, 13) +
+            shareCentsAt(p, s, 14) + shareCentsAt(p, s, 15) +
+            shareCentsAt(p, s, 16) + shareCentsAt(p, s, 17) +
+            shareCentsAt(p, s, 18) + shareCentsAt(p, s, 19);
+
+          return totalCents > 0
+            && n >= 1
+            && n <= 20
+            && p.toSet().size() == n
+            && s.keys().toSet() == p.toSet()
+            && sumCents == totalCents
+            && validShareAt(p, s, 0, baseCents)
+            && validShareAt(p, s, 1, baseCents)
+            && validShareAt(p, s, 2, baseCents)
+            && validShareAt(p, s, 3, baseCents)
+            && validShareAt(p, s, 4, baseCents)
+            && validShareAt(p, s, 5, baseCents)
+            && validShareAt(p, s, 6, baseCents)
+            && validShareAt(p, s, 7, baseCents)
+            && validShareAt(p, s, 8, baseCents)
+            && validShareAt(p, s, 9, baseCents)
+            && validShareAt(p, s, 10, baseCents)
+            && validShareAt(p, s, 11, baseCents)
+            && validShareAt(p, s, 12, baseCents)
+            && validShareAt(p, s, 13, baseCents)
+            && validShareAt(p, s, 14, baseCents)
+            && validShareAt(p, s, 15, baseCents)
+            && validShareAt(p, s, 16, baseCents)
+            && validShareAt(p, s, 17, baseCents)
+            && validShareAt(p, s, 18, baseCents)
+            && validShareAt(p, s, 19, baseCents);
+        }
+
         // Only signed-in group members can read group expenses
         allow read: if isSignedIn()
-                    && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+                    && groupExists()
+                    && request.auth.uid in getGroup().memberIds;
 
-        // Only signed-in group members can add an expense for that group
+        // Only signed-in members of an existing Trip group can add an expense:
+        // - Group must exist and have kind == 'trip'
+        // - Creator, payer, and all participants must be members of the group
+        // - Shares must match participantIds and sum to the exact total (in cents)
         allow create: if isSignedIn()
+                      && groupExists()
+                      && getGroup().kind == 'trip'
                       && request.resource.data.groupId == groupId
                       && request.resource.data.creatorId == request.auth.uid
                       && request.resource.data.title is string
@@ -141,10 +216,17 @@ service cloud.firestore {
                       && request.resource.data.amount > 0
                       && request.resource.data.paidById is string
                       && request.resource.data.participantIds is list
-                      && request.resource.data.participantIds.size() > 0
+                      && request.resource.data.participantIds.size() >= 1
+                      && request.resource.data.participantIds.size() <= 20
                       && request.resource.data.shares is map
-                      && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds
-                      && request.resource.data.paidById in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+                      && request.auth.uid in getGroup().memberIds
+                      && request.resource.data.paidById in getGroup().memberIds
+                      && getGroup().memberIds.hasAll(request.resource.data.participantIds)
+                      && validEqualShares(
+                           request.resource.data.amount,
+                           request.resource.data.participantIds,
+                           request.resource.data.shares
+                         );
 
         // Prevent changing or deleting expenses for now
         allow update, delete: if false;
