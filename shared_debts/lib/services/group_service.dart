@@ -9,6 +9,7 @@ import '../models/debt.dart';
 import '../models/group.dart';
 import '../models/payment.dart';
 import '../models/reminder_settings.dart';
+import '../models/trip_expense.dart';
 
 class GroupService {
   GroupService({FirebaseFirestore? firestore}) : _customFirestore = firestore;
@@ -35,6 +36,11 @@ class GroupService {
   final Map<String, ReminderSettings> _inMemoryReminderSettings = {};
   final Map<String, StreamController<ReminderSettings>>
       _inMemoryReminderControllers = {};
+
+  // In-memory storage for trip expenses used in tests / fallback mode
+  final Map<String, List<TripExpense>> _inMemoryExpenses = {};
+  final Map<String, StreamController<List<TripExpense>>>
+      _inMemoryExpenseControllers = {};
 
   FirebaseFirestore? get _firestore {
     if (_customFirestore != null) return _customFirestore;
@@ -650,6 +656,9 @@ class GroupService {
     for (final c in _inMemoryReminderControllers.values) {
       c.close();
     }
+    for (final c in _inMemoryExpenseControllers.values) {
+      c.close();
+    }
   }
 
   // ---------------------------------------------------------------
@@ -773,5 +782,165 @@ class GroupService {
           .toList();
     }
     return List.unmodifiable(_inMemoryPayments[groupId] ?? const []);
+  }
+
+  // ---------------------------------------------------------------
+  //  Trip Expenses Management
+  // ---------------------------------------------------------------
+
+  StreamController<List<TripExpense>> _getInMemoryExpenseController(
+    String groupId,
+  ) {
+    return _inMemoryExpenseControllers.putIfAbsent(
+      groupId,
+      () => StreamController<List<TripExpense>>.broadcast(
+        onListen: () {
+          final list = _inMemoryExpenses[groupId] ?? const [];
+          _inMemoryExpenseControllers[groupId]?.add(List.unmodifiable(list));
+        },
+      ),
+    );
+  }
+
+  List<TripExpense>? getInitialExpenses(String groupId) {
+    if (_firestore == null) {
+      return List.unmodifiable(_inMemoryExpenses[groupId] ?? const []);
+    }
+    return null;
+  }
+
+  Stream<List<TripExpense>> streamExpenses(String groupId) {
+    final firestore = _firestore;
+    if (firestore != null) {
+      if (groupId.isEmpty) return Stream.value(const []);
+      return firestore
+          .collection('groups')
+          .doc(groupId)
+          .collection('expenses')
+          .snapshots()
+          .map((snapshot) {
+            final expenses = snapshot.docs.map((doc) {
+              return TripExpense.fromMap(doc.id, doc.data());
+            }).toList();
+
+            expenses.sort((a, b) {
+              final aTime =
+                  a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+              final bTime =
+                  b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+              return bTime.compareTo(aTime);
+            });
+            return expenses;
+          });
+    }
+
+    return _getInMemoryExpenseController(groupId).stream;
+  }
+
+  Future<List<TripExpense>> fetchExpensesOnce(String groupId) async {
+    if (groupId.trim().isEmpty) return const [];
+    final firestore = _firestore;
+    if (firestore != null) {
+      final snapshot = await firestore
+          .collection('groups')
+          .doc(groupId)
+          .collection('expenses')
+          .get();
+      return snapshot.docs
+          .map((doc) => TripExpense.fromMap(doc.id, doc.data()))
+          .toList();
+    }
+    return List.unmodifiable(_inMemoryExpenses[groupId] ?? const []);
+  }
+
+  Future<TripExpense> addExpense({
+    required String groupId,
+    required String title,
+    required double amount,
+    required String paidById,
+    required List<String> participantIds,
+    String? note,
+    required String creatorId,
+  }) async {
+    final cleanTitle = title.trim();
+    if (cleanTitle.isEmpty) {
+      throw Exception('Expense name cannot be empty');
+    }
+    if (amount <= 0) {
+      throw Exception('Amount must be positive');
+    }
+    if (participantIds.isEmpty) {
+      throw Exception('Select at least one member to share the expense');
+    }
+    if (groupId.trim().isEmpty || paidById.trim().isEmpty) {
+      throw Exception('Group ID and payer cannot be empty');
+    }
+
+    final cleanParticipants = <String>[];
+    for (final id in participantIds) {
+      if (!cleanParticipants.contains(id)) {
+        cleanParticipants.add(id);
+      }
+    }
+
+    final shares = TripExpense.calculateEqualShares(
+      totalAmount: amount,
+      participantIds: cleanParticipants,
+    );
+    final cleanNote =
+        (note != null && note.trim().isNotEmpty) ? note.trim() : null;
+    final firestore = _firestore;
+    final now = DateTime.now();
+
+    if (firestore != null) {
+      final docRef = firestore
+          .collection('groups')
+          .doc(groupId)
+          .collection('expenses')
+          .doc();
+
+      await docRef.set({
+        'groupId': groupId,
+        'title': cleanTitle,
+        'amount': amount,
+        'paidById': paidById,
+        'participantIds': cleanParticipants,
+        'shares': shares,
+        'creatorId': creatorId,
+        'note': ?cleanNote,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+
+      return TripExpense(
+        id: docRef.id,
+        groupId: groupId,
+        title: cleanTitle,
+        amount: amount,
+        paidById: paidById,
+        participantIds: cleanParticipants,
+        shares: shares,
+        creatorId: creatorId,
+        note: cleanNote,
+        createdAt: now,
+      );
+    }
+
+    final expense = TripExpense(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      groupId: groupId,
+      title: cleanTitle,
+      amount: amount,
+      paidById: paidById,
+      participantIds: cleanParticipants,
+      shares: shares,
+      creatorId: creatorId,
+      note: cleanNote,
+      createdAt: now,
+    );
+
+    final list = _inMemoryExpenses.putIfAbsent(groupId, () => []);
+    list.insert(0, expense);
+    _getInMemoryExpenseController(groupId).add(List.unmodifiable(list));
+    return expense;
   }
 }

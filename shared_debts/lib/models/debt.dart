@@ -1,6 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'payment.dart';
+import 'trip_expense.dart';
 
 class Debt {
   const Debt({
@@ -67,12 +68,16 @@ class Debt {
     );
   }
 
-  /// Calculates the net balance for each member in [memberIds] from [debts]
-  /// and confirmed [payments].
+  /// Calculates the net balance for each member in [memberIds] from [debts],
+  /// shared [expenses], and confirmed [payments].
   ///
   /// For open debts:
   /// - The debtor owes money, so their net balance decreases by [amount] (-amount).
   /// - The creditor is owed money, so their net balance increases by [amount] (+amount).
+  ///
+  /// For shared trip expenses:
+  /// - The payer paid the full [amount], so their balance increases by +amount.
+  /// - Each participant owes their share, so their balance decreases by -share.
   ///
   /// For confirmed payments:
   /// - The payer paid money, so their net balance increases by [amount] (+amount).
@@ -83,6 +88,7 @@ class Debt {
     List<String> memberIds,
     List<Debt> debts, {
     List<Payment> payments = const [],
+    List<TripExpense> expenses = const [],
   }) {
     final Map<String, double> balances = {
       for (final id in memberIds) id: 0.0,
@@ -94,6 +100,14 @@ class Debt {
           (balances[debt.debtorId] ?? 0.0) - debt.amount;
       balances[debt.creditorId] =
           (balances[debt.creditorId] ?? 0.0) + debt.amount;
+    }
+
+    for (final expense in expenses) {
+      balances[expense.paidById] =
+          (balances[expense.paidById] ?? 0.0) + expense.amount;
+      expense.shares.forEach((participantId, share) {
+        balances[participantId] = (balances[participantId] ?? 0.0) - share;
+      });
     }
 
     for (final payment in payments) {

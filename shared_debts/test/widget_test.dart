@@ -7,6 +7,7 @@ import 'package:shared_debts/app.dart';
 import 'package:shared_debts/models/debt.dart';
 import 'package:shared_debts/models/group.dart';
 import 'package:shared_debts/models/reminder_settings.dart';
+import 'package:shared_debts/models/trip_expense.dart';
 import 'package:shared_debts/screens/group_details_screen.dart';
 import 'package:shared_debts/screens/groups_screen.dart';
 import 'package:shared_debts/screens/sign_in_screen.dart';
@@ -1034,6 +1035,174 @@ void main() {
     final saved = await groupService.getReminderSettings('user_a');
     expect(saved.enabled, isTrue);
     expect(saved.intervalDays, 10);
+  });
+
+  test('TripExpense splits equally including payer and handles rounding', () {
+    // 1. Even split among 3 members including payer
+    final evenShares = TripExpense.calculateEqualShares(
+      totalAmount: 300,
+      participantIds: ['A', 'B', 'C'],
+    );
+    expect(evenShares, {'A': 100.0, 'B': 100.0, 'C': 100.0});
+
+    final evenExpense = TripExpense(
+      id: 'e1',
+      groupId: 'g1',
+      title: 'Hotel',
+      amount: 300,
+      paidById: 'A',
+      participantIds: ['A', 'B', 'C'],
+      shares: evenShares,
+      creatorId: 'A',
+    );
+    final evenBalances = Debt.calculateBalances(
+      ['A', 'B', 'C'],
+      const [],
+      expenses: [evenExpense],
+    );
+    expect(evenBalances['A'], 200.0);
+    expect(evenBalances['B'], -100.0);
+    expect(evenBalances['C'], -100.0);
+
+    // 2. Uneven split: 100 / 3 -> 33.34 + 33.33 + 33.33 = 100.00 (no cent lost)
+    final unevenShares = TripExpense.calculateEqualShares(
+      totalAmount: 100,
+      participantIds: ['A', 'B', 'C'],
+    );
+    expect(unevenShares['A'], 33.34);
+    expect(unevenShares['B'], 33.33);
+    expect(unevenShares['C'], 33.33);
+    final totalDistributed =
+        unevenShares.values.fold<double>(0.0, (sum, v) => sum + v);
+    expect(double.parse(totalDistributed.toStringAsFixed(2)), 100.0);
+
+    final unevenExpense = TripExpense(
+      id: 'e2',
+      groupId: 'g1',
+      title: 'Dinner',
+      amount: 100,
+      paidById: 'A',
+      participantIds: ['A', 'B', 'C'],
+      shares: unevenShares,
+      creatorId: 'A',
+    );
+    final unevenBalances = Debt.calculateBalances(
+      ['A', 'B', 'C'],
+      const [],
+      expenses: [unevenExpense],
+    );
+    expect(unevenBalances['A'], 66.66);
+    expect(unevenBalances['B'], -33.33);
+    expect(unevenBalances['C'], -33.33);
+    final netSum = unevenBalances.values.fold<double>(0.0, (s, v) => s + v);
+    expect(netSum.abs() < 0.001, isTrue);
+  });
+
+  test('TripExpense with subset of members updates only selected balances',
+      () async {
+    final service = GroupService();
+    final group = await service.createGroup(
+      name: 'Mountain Trip',
+      kind: GroupKind.trip,
+      creatorId: 'A',
+    );
+    final t1 = await service.createInvitation(groupId: group.id, creatorId: 'A');
+    await service.joinGroupWithToken(t1, 'B');
+    final t2 = await service.createInvitation(groupId: group.id, creatorId: 'A');
+    await service.joinGroupWithToken(t2, 'C');
+
+    // A pays 100 shared only by A and B (C is excluded)
+    await service.addExpense(
+      groupId: group.id,
+      title: 'Fuel',
+      amount: 100,
+      paidById: 'A',
+      participantIds: ['A', 'B'],
+      creatorId: 'A',
+    );
+
+    final expenses = service.getInitialExpenses(group.id)!;
+    final balances = Debt.calculateBalances(
+      ['A', 'B', 'C'],
+      const [],
+      expenses: expenses,
+    );
+    expect(balances['A'], 50.0);
+    expect(balances['B'], -50.0);
+    expect(balances['C'], 0.0);
+
+    final suggestions = Debt.calculateSuggestedPayments(balances);
+    expect(suggestions.length, 1);
+    expect(suggestions.first.payerId, 'B');
+    expect(suggestions.first.recipientId, 'A');
+    expect(suggestions.first.amount, 50.0);
+  });
+
+  testWidgets('Trip GroupDetailsScreen lets user add expense with subset share',
+      (tester) async {
+    final service = GroupService();
+    final group = await service.createGroup(
+      name: 'Beach Trip',
+      kind: GroupKind.trip,
+      creatorId: 'A',
+    );
+    final t1 = await service.createInvitation(groupId: group.id, creatorId: 'A');
+    await service.joinGroupWithToken(t1, 'B');
+    final t2 = await service.createInvitation(groupId: group.id, creatorId: 'A');
+    await service.joinGroupWithToken(t2, 'C');
+
+    final tripGroup = Group(
+      id: group.id,
+      name: group.name,
+      kind: GroupKind.trip,
+      memberCount: 3,
+      creatorId: 'A',
+      memberIds: const ['A', 'B', 'C'],
+    );
+    final auth = _TestAuthService(
+      testUser: _FakeUser(uid: 'A', displayName: 'Nimsara'),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupDetailsScreen(
+          group: tripGroup,
+          groupService: service,
+          authService: auth,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Trip expenses'), findsOneWidget);
+    await tester.tap(find.text('Add expense'));
+    await tester.pumpAndSettle();
+
+    // Enter expense name & amount
+    await tester.enterText(find.byType(TextFormField).at(0), 'Lunch');
+    await tester.enterText(find.byType(TextFormField).at(1), '100');
+    await tester.pumpAndSettle();
+
+    // Uncheck Member 3 so only Nimsara (You) and Member 2 share 100
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Member 3'));
+    await tester.pumpAndSettle();
+    expect(find.text('Each person pays 50'), findsOneWidget);
+
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('Add expense'),
+          )
+          .last,
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Lunch'), findsOneWidget);
+    expect(find.text('Paid by Nimsara (You) · Split 2 ways'), findsOneWidget);
+    expect(find.text('+50'), findsOneWidget);
+    expect(find.text('-50'), findsOneWidget);
+    expect(find.text('Member 2 pays Nimsara (You) — 50'), findsOneWidget);
   });
 }
 

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import '../models/debt.dart';
 import '../models/group.dart';
 import '../models/payment.dart';
+import '../models/trip_expense.dart';
 import '../services/auth_service.dart';
 import '../services/group_service.dart';
 import '../services/reminder_service.dart';
@@ -141,6 +142,49 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     }
   }
 
+  Future<void> _openAddExpenseDialog() async {
+    final members = widget.group.memberIds;
+    if (members.isEmpty) return;
+
+    final result = await showDialog<_AddExpenseResult>(
+      context: context,
+      builder: (_) => _AddExpenseDialog(
+        members: members,
+        currentUserId: _currentUser?.uid,
+        formatMemberLabel: _formatMemberLabel,
+        formatAmount: _formatAmount,
+      ),
+    );
+
+    if (!mounted || result == null) return;
+
+    try {
+      final creatorId = _currentUser?.uid ?? 'guest_user';
+      await _groupService.addExpense(
+        groupId: widget.group.id,
+        title: result.title,
+        amount: result.amount,
+        paidById: result.paidById,
+        participantIds: result.participantIds,
+        note: result.note,
+        creatorId: creatorId,
+      );
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Expense added successfully')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to add expense: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
   Future<void> _shareInvitation() async {
     final user = _currentUser;
     if (user == null) {
@@ -220,6 +264,12 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
             tooltip: 'Invite member',
             onPressed: _shareInvitation,
           ),
+          if (isTrip)
+            IconButton(
+              icon: const Icon(Icons.receipt_long_outlined),
+              tooltip: 'Add expense',
+              onPressed: _openAddExpenseDialog,
+            ),
           IconButton(
             icon: const Icon(Icons.add),
             tooltip: 'Add debt',
@@ -285,38 +335,51 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
             stream: _groupService.streamPayments(widget.group.id),
             builder: (context, paymentSnapshot) {
               final payments = paymentSnapshot.data ?? const [];
-              final balances = Debt.calculateBalances(
-                widget.group.memberIds,
-                debts,
-                payments: payments,
-              );
-              final suggestions = Debt.calculateSuggestedPayments(balances);
-              final remainingByDebtId = Debt.calculateRemainingDebtAmounts(
-                debts,
-                payments,
-              );
-              final allSettled = balances.values.every((b) => b.abs() < 0.005);
-              final pendingPayments =
-                  payments.where((p) => p.isPending).toList();
-              final historyPayments =
-                  payments.where((p) => !p.isPending).toList();
 
-              final currentUid = _currentUser?.uid;
-              if (currentUid != null && currentUid.isNotEmpty) {
-                WidgetsBinding.instance.addPostFrameCallback((_) async {
-                  final settings =
-                      await _groupService.getReminderSettings(currentUid);
-                  await _reminderService.refreshForGroup(
-                    group: widget.group,
-                    userId: currentUid,
-                    debts: debts,
+              return StreamBuilder<List<TripExpense>>(
+                initialData: isTrip
+                    ? _groupService.getInitialExpenses(widget.group.id)
+                    : const <TripExpense>[],
+                stream: isTrip
+                    ? _groupService.streamExpenses(widget.group.id)
+                    : Stream.value(const <TripExpense>[]),
+                builder: (context, expenseSnapshot) {
+                  final expenses = expenseSnapshot.data ?? const [];
+                  final balances = Debt.calculateBalances(
+                    widget.group.memberIds,
+                    debts,
                     payments: payments,
-                    settings: settings,
+                    expenses: expenses,
                   );
-                });
-              }
+                  final suggestions = Debt.calculateSuggestedPayments(balances);
+                  final remainingByDebtId = Debt.calculateRemainingDebtAmounts(
+                    debts,
+                    payments,
+                  );
+                  final allSettled =
+                      balances.values.every((b) => b.abs() < 0.005);
+                  final pendingPayments =
+                      payments.where((p) => p.isPending).toList();
+                  final historyPayments =
+                      payments.where((p) => !p.isPending).toList();
 
-              return CustomScrollView(
+                  final currentUid = _currentUser?.uid;
+                  if (currentUid != null && currentUid.isNotEmpty) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) async {
+                      final settings =
+                          await _groupService.getReminderSettings(currentUid);
+                      await _reminderService.refreshForGroup(
+                        group: widget.group,
+                        userId: currentUid,
+                        debts: debts,
+                        payments: payments,
+                        expenses: expenses,
+                        settings: settings,
+                      );
+                    });
+                  }
+
+                  return CustomScrollView(
                 slivers: [
                   // -----------------------------------------------------------
                   // Member Balances Section
@@ -467,6 +530,65 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                     ),
 
                   // -----------------------------------------------------------
+                  // Trip Expenses Section (for Trip groups)
+                  // -----------------------------------------------------------
+                  if (isTrip)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  'Trip expenses',
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .titleMedium
+                                      ?.copyWith(fontWeight: FontWeight.bold),
+                                ),
+                                FilledButton.tonalIcon(
+                                  onPressed: _openAddExpenseDialog,
+                                  icon: const Icon(Icons.add, size: 18),
+                                  label: const Text('Add expense'),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            if (expenses.isEmpty)
+                              Card(
+                                elevation: 0,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  side: BorderSide(
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .outlineVariant
+                                        .withValues(alpha: 0.5),
+                                  ),
+                                ),
+                                child: const Padding(
+                                  padding: EdgeInsets.all(14),
+                                  child: Text(
+                                    'No trip expenses yet. Tap "Add expense" to split a cost equally.',
+                                    style: TextStyle(color: Colors.black54),
+                                  ),
+                                ),
+                              )
+                            else
+                              Column(
+                                children: expenses
+                                    .map(_buildExpenseCard)
+                                    .toList(),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                  // -----------------------------------------------------------
                   // Group Debts Section
                   // -----------------------------------------------------------
                   SliverToBoxAdapter(
@@ -495,7 +617,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                     ),
                   ),
 
-                  if (debts.isEmpty)
+                  if (debts.isEmpty && (!isTrip || expenses.isEmpty))
                     SliverFillRemaining(
                       hasScrollBody: false,
                       child: Center(
@@ -579,7 +701,9 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
             },
           );
         },
-      ),
+      );
+    },
+  ),
     );
   }
 
@@ -748,6 +872,83 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         ),
       );
     }
+  }
+
+  Widget _buildExpenseCard(TripExpense expense) {
+    final payer = _formatMemberLabel(expense.paidById);
+    final sharesText = expense.shares.entries
+        .map((e) => '${_formatMemberLabel(e.key)}: ${_formatAmount(e.value)}')
+        .join(' · ');
+
+    return Card(
+      elevation: 0,
+      margin: const EdgeInsets.only(bottom: 8),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(
+          color: Theme.of(context)
+              .colorScheme
+              .outlineVariant
+              .withValues(alpha: 0.5),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    expense.title,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 15,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  _formatAmount(expense.amount),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 3),
+            Text(
+              'Paid by $payer · Split ${expense.participantIds.length} ways',
+              style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+            ),
+            if (sharesText.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                sharesText,
+                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+              ),
+            ],
+            if (expense.note != null && expense.note!.trim().isNotEmpty) ...[
+              const SizedBox(height: 3),
+              Text(
+                expense.note!.trim(),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontStyle: FontStyle.italic,
+                  color: Colors.grey.shade600,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _buildSuggestedPaymentCard(SuggestedPayment suggestion) {
@@ -1451,6 +1652,276 @@ class _RequestPaymentDialogState extends State<_RequestPaymentDialog> {
         FilledButton(
           onPressed: _submit,
           child: const Text('Send request'),
+        ),
+      ],
+    );
+  }
+}
+
+class _AddExpenseResult {
+  const _AddExpenseResult({
+    required this.title,
+    required this.amount,
+    required this.paidById,
+    required this.participantIds,
+    this.note,
+  });
+
+  final String title;
+  final double amount;
+  final String paidById;
+  final List<String> participantIds;
+  final String? note;
+}
+
+class _AddExpenseDialog extends StatefulWidget {
+  const _AddExpenseDialog({
+    required this.members,
+    required this.currentUserId,
+    required this.formatMemberLabel,
+    required this.formatAmount,
+  });
+
+  final List<String> members;
+  final String? currentUserId;
+  final String Function(String) formatMemberLabel;
+  final String Function(double) formatAmount;
+
+  @override
+  State<_AddExpenseDialog> createState() => _AddExpenseDialogState();
+}
+
+class _AddExpenseDialogState extends State<_AddExpenseDialog> {
+  final _formKey = GlobalKey<FormState>();
+  final _titleController = TextEditingController();
+  final _amountController = TextEditingController();
+  final _noteController = TextEditingController();
+
+  late String _paidById;
+  late final Set<String> _selectedParticipants;
+  String? _participantsError;
+
+  @override
+  void initState() {
+    super.initState();
+    _paidById = (widget.currentUserId != null &&
+            widget.members.contains(widget.currentUserId))
+        ? widget.currentUserId!
+        : widget.members.first;
+    // Select all group members by default
+    _selectedParticipants = Set<String>.from(widget.members);
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _amountController.dispose();
+    _noteController.dispose();
+    super.dispose();
+  }
+
+  String _sharePreviewText() {
+    final amount = double.tryParse(_amountController.text.trim());
+    if (amount == null || amount <= 0 || _selectedParticipants.isEmpty) {
+      return '';
+    }
+    final ordered = widget.members
+        .where((id) => _selectedParticipants.contains(id))
+        .toList();
+    final shares = TripExpense.calculateEqualShares(
+      totalAmount: amount,
+      participantIds: ordered,
+    );
+    final uniqueAmounts = shares.values.toSet();
+    if (uniqueAmounts.length == 1) {
+      return 'Each person pays ${widget.formatAmount(uniqueAmounts.first)}';
+    }
+    return ordered
+        .map((id) =>
+            '${widget.formatMemberLabel(id)}: ${widget.formatAmount(shares[id]!)}')
+        .join(' · ');
+  }
+
+  void _submit() {
+    final validForm = _formKey.currentState!.validate();
+    if (_selectedParticipants.isEmpty) {
+      setState(() => _participantsError = 'Select at least one member');
+      return;
+    }
+    setState(() => _participantsError = null);
+    if (!validForm) return;
+
+    final parsedAmount = double.tryParse(_amountController.text.trim());
+    if (parsedAmount == null || parsedAmount <= 0) return;
+
+    final orderedParticipants = widget.members
+        .where((id) => _selectedParticipants.contains(id))
+        .toList();
+    final note = _noteController.text.trim();
+
+    Navigator.pop(
+      context,
+      _AddExpenseResult(
+        title: _titleController.text.trim(),
+        amount: parsedAmount,
+        paidById: _paidById,
+        participantIds: orderedParticipants,
+        note: note.isNotEmpty ? note : null,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final preview = _sharePreviewText();
+
+    return AlertDialog(
+      title: const Text('Add expense'),
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextFormField(
+                controller: _titleController,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  labelText: 'Expense name',
+                  hintText: 'e.g. Hotel, Dinner, Fuel',
+                  border: OutlineInputBorder(),
+                ),
+                validator: (val) {
+                  if (val == null || val.trim().isEmpty) {
+                    return 'Enter an expense name';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _amountController,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Total amount',
+                  hintText: 'e.g. 300',
+                  border: OutlineInputBorder(),
+                ),
+                onChanged: (_) => setState(() {}),
+                validator: (val) {
+                  if (val == null || val.trim().isEmpty) {
+                    return 'Enter an amount';
+                  }
+                  final parsed = double.tryParse(val.trim());
+                  if (parsed == null || parsed <= 0) {
+                    return 'Enter a positive number';
+                  }
+                  return null;
+                },
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Who paid?',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+              ),
+              const SizedBox(height: 6),
+              DropdownButtonFormField<String>(
+                initialValue: _paidById,
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                ),
+                items: widget.members.map((id) {
+                  return DropdownMenuItem<String>(
+                    value: id,
+                    child: Text(widget.formatMemberLabel(id)),
+                  );
+                }).toList(),
+                onChanged: (val) {
+                  if (val != null) setState(() => _paidById = val);
+                },
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Shared by',
+                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+              ),
+              const SizedBox(height: 4),
+              for (final memberId in widget.members)
+                CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(widget.formatMemberLabel(memberId)),
+                  value: _selectedParticipants.contains(memberId),
+                  onChanged: (checked) {
+                    setState(() {
+                      if (checked == true) {
+                        _selectedParticipants.add(memberId);
+                      } else {
+                        _selectedParticipants.remove(memberId);
+                      }
+                      _participantsError = null;
+                    });
+                  },
+                ),
+              if (_participantsError != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    _participantsError!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              if (preview.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .primaryContainer
+                        .withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    preview,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _noteController,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(
+                  labelText: 'Note (optional)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Add expense'),
         ),
       ],
     );

@@ -7,6 +7,7 @@ import '../models/debt.dart';
 import '../models/group.dart';
 import '../models/payment.dart';
 import '../models/reminder_settings.dart';
+import '../models/trip_expense.dart';
 import 'group_service.dart';
 
 /// Abstraction over local notifications to allow clean unit and widget testing.
@@ -196,6 +197,7 @@ class ReminderService {
     required String userId,
     required List<Debt> debts,
     required List<Payment> payments,
+    List<TripExpense> expenses = const [],
     required ReminderSettings settings,
     bool requestPermissionIfNeeded = false,
   }) async {
@@ -208,6 +210,7 @@ class ReminderService {
       group.memberIds,
       debts,
       payments: payments,
+      expenses: expenses,
     );
     final balance = balances[userId] ?? 0.0;
     final owedAmount = balance < -0.005 ? -balance : 0.0;
@@ -279,11 +282,13 @@ class ReminderService {
       for (final group in groups) {
         final debts = await groupService.fetchDebtsOnce(group.id);
         final payments = await groupService.fetchPaymentsOnce(group.id);
+        final expenses = await groupService.fetchExpensesOnce(group.id);
         final ok = await refreshForGroup(
           group: group,
           userId: userId,
           debts: debts,
           payments: payments,
+          expenses: expenses,
           settings: settings,
           requestPermissionIfNeeded: requestPermissionIfNeeded,
         );

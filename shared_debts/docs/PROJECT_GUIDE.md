@@ -96,6 +96,10 @@ We protect user data with Firestore rules:
   - **Delete**: Payment deletion is disabled so the group keeps a permanent history.
 - **Users (`users/{userId}`)**:
   - **Read / Write**: Each signed-in user can read and update only their own personal reminder preference (`reminderEnabled` and `reminderIntervalDays` between 1 and 365). No other user can access it.
+- **Trip Expenses (`groups/{groupId}/expenses/{expenseId}`)**:
+  - **Read**: Only signed-in members of the group can view trip expenses.
+  - **Create**: Only signed-in members of the group can add an expense for that group (with a non-empty name, positive amount, valid payer in the group, and at least one sharing member).
+  - **Update / Delete**: Modifying or deleting expenses is disabled to keep expense history accurate.
 
 ### Firebase Console steps to create the Firestore database
 Before Firestore can accept data in production, it must be created once in your Firebase Console:
@@ -148,6 +152,7 @@ The app automatically calculates the net balance for each group member from all 
 - **Suggested payments**: Shows the smallest number of transfers needed to settle all balances (for example, `Nimsara pays Member 2 — 400`). If everyone's balance is zero, it shows **Everyone is settled up**.
 - **Pending requests**: When a payer taps **I paid** and sends a payment request (for the full amount or a partial amount), it appears under **Pending requests**. Pending requests do not change balances yet. The payer can **Cancel** it, and the recipient can **Confirm** they received the money.
 - **Debts List**: Displays all recorded debts with debtor, creditor, amount, optional note, and status (**Open**, **Partial (amount left)**, or **Settled**). Original debt records are never deleted.
+- **Trip Expenses (Trip groups)**: On Trip groups, members can tap **Add expense** to record a shared expense (name, optional note, total amount, who paid, and which members share it — all selected by default). The cost is split equally in cents so no money is lost or created, each member's share is shown in the expense history, and balances and suggested payments update automatically without double-counting.
 - **Payment history**: Lists all confirmed and cancelled payments for the group.
 - **Add Debt Dialog**: Lets users select who owes and who receives (validating that debtor and creditor are different members), enter a positive amount, and add an optional note. If a group has fewer than 2 members, it prompts the user to invite a member first.
 

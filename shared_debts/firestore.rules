@@ -122,6 +122,33 @@ service cloud.firestore {
         // Keep payment history intact; never delete payment records
         allow delete: if false;
       }
+
+      // ---------------------------------------------------------------------
+      // Expenses subcollection (shared trip expenses)
+      // ---------------------------------------------------------------------
+      match /expenses/{expenseId} {
+        // Only signed-in group members can read group expenses
+        allow read: if isSignedIn()
+                    && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+
+        // Only signed-in group members can add an expense for that group
+        allow create: if isSignedIn()
+                      && request.resource.data.groupId == groupId
+                      && request.resource.data.creatorId == request.auth.uid
+                      && request.resource.data.title is string
+                      && request.resource.data.title.size() > 0
+                      && request.resource.data.amount is number
+                      && request.resource.data.amount > 0
+                      && request.resource.data.paidById is string
+                      && request.resource.data.participantIds is list
+                      && request.resource.data.participantIds.size() > 0
+                      && request.resource.data.shares is map
+                      && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds
+                      && request.resource.data.paidById in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+
+        // Prevent changing or deleting expenses for now
+        allow update, delete: if false;
+      }
     }
 
     // ---------------------------------------------------------------------
