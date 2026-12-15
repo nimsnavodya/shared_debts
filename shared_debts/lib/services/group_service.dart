@@ -11,6 +11,7 @@ import '../models/group_activity.dart';
 import '../models/payment.dart';
 import '../models/reminder_settings.dart';
 import '../models/trip_expense.dart';
+import '../utils/currencies.dart';
 
 class GroupService {
   GroupService({FirebaseFirestore? firestore}) : _customFirestore = firestore;
@@ -216,6 +217,69 @@ class GroupService {
       creatorId: existing.creatorId,
       memberIds: existing.memberIds,
       memberNames: updatedNames,
+      currency: existing.currency,
+      createdAt: existing.createdAt,
+    );
+    _getInMemoryController().add(List.unmodifiable(_inMemoryGroups));
+  }
+
+  /// Sets the currency on an existing group that does not yet have one.
+  ///
+  /// Only the group creator may set a missing currency. Once set, the currency
+  /// cannot be changed, and no stored debt, expense, or payment amounts are
+  /// altered or converted.
+  Future<void> setGroupCurrency({
+    required String groupId,
+    required String userId,
+    required String currency,
+  }) async {
+    if (groupId.trim().isEmpty || userId.trim().isEmpty) {
+      throw Exception('Group ID and user ID are required');
+    }
+    final normalized = normalizeCurrencyCode(currency);
+    if (normalized == null) {
+      throw Exception('Unsupported currency: $currency');
+    }
+
+    final firestore = _firestore;
+    if (firestore != null) {
+      final groupRef = firestore.collection('groups').doc(groupId);
+      await firestore.runTransaction((transaction) async {
+        final snap = await transaction.get(groupRef);
+        if (!snap.exists || snap.data() == null) {
+          throw Exception('Group not found');
+        }
+        final existing = Group.fromMap(snap.id, snap.data()!);
+        if (existing.creatorId != userId) {
+          throw Exception('Only the group creator can set the group currency');
+        }
+        if (existing.hasCurrency) {
+          throw Exception('Group currency has already been set');
+        }
+        transaction.update(groupRef, {'currency': normalized});
+      });
+      return;
+    }
+
+    final idx = _inMemoryGroups.indexWhere((g) => g.id == groupId);
+    if (idx == -1) throw Exception('Group not found');
+    final existing = _inMemoryGroups[idx];
+    if (existing.creatorId != userId) {
+      throw Exception('Only the group creator can set the group currency');
+    }
+    if (existing.hasCurrency) {
+      throw Exception('Group currency has already been set');
+    }
+
+    _inMemoryGroups[idx] = Group(
+      id: existing.id,
+      name: existing.name,
+      kind: existing.kind,
+      memberCount: existing.memberCount,
+      creatorId: existing.creatorId,
+      memberIds: existing.memberIds,
+      memberNames: existing.memberNames,
+      currency: normalized,
       createdAt: existing.createdAt,
     );
     _getInMemoryController().add(List.unmodifiable(_inMemoryGroups));
@@ -277,7 +341,16 @@ class GroupService {
     required GroupKind kind,
     required String creatorId,
     String? creatorName,
+    String? currency,
   }) async {
+    String? normalizedCurrency;
+    if (currency != null) {
+      normalizedCurrency = normalizeCurrencyCode(currency);
+      if (normalizedCurrency == null) {
+        throw Exception('Unsupported currency: $currency');
+      }
+    }
+
     final firestore = _firestore;
     final now = DateTime.now();
     final cleanCreatorName = _cleanProfileName(creatorName, creatorId);
@@ -286,6 +359,9 @@ class GroupService {
         : const <String, String>{};
 
     if (firestore != null) {
+      if (normalizedCurrency == null) {
+        throw Exception('Choose a valid currency for the group');
+      }
       try {
         final docRef = firestore.collection('groups').doc();
         await docRef.set({
@@ -294,6 +370,7 @@ class GroupService {
           'creatorId': creatorId,
           'memberIds': [creatorId],
           if (memberNames.isNotEmpty) 'memberNames': memberNames,
+          'currency': normalizedCurrency,
           'createdAt': FieldValue.serverTimestamp(),
         });
 
@@ -308,6 +385,7 @@ class GroupService {
           creatorId: creatorId,
           memberIds: [creatorId],
           memberNames: memberNames,
+          currency: normalizedCurrency,
           createdAt: now,
         );
       } catch (e) {
@@ -325,6 +403,7 @@ class GroupService {
       creatorId: creatorId,
       memberIds: [creatorId],
       memberNames: memberNames,
+      currency: normalizedCurrency,
       createdAt: now,
     );
     _inMemoryGroups.insert(0, group);
@@ -430,6 +509,7 @@ class GroupService {
         creatorId: group.creatorId,
         memberIds: [...group.memberIds, userId],
         memberNames: updatedNames,
+        currency: group.currency,
         createdAt: group.createdAt,
       );
       _inMemoryGroups[idx] = updated;

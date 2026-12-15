@@ -11,6 +11,7 @@ class Group {
     this.creatorId = '',
     this.memberIds = const [],
     this.memberNames = const {},
+    this.currency,
     this.createdAt,
   });
 
@@ -21,15 +22,22 @@ class Group {
   final String creatorId;
   final List<String> memberIds;
   final Map<String, String> memberNames;
+  final String? currency;
   final DateTime? createdAt;
 
+  /// True when a currency code has been explicitly chosen for this group.
+  bool get hasCurrency => currency != null && currency!.trim().isNotEmpty;
+
   Map<String, dynamic> toMap() {
+    final cleanCurrency =
+        hasCurrency ? currency!.trim().toUpperCase() : null;
     return {
       'name': name,
       'kind': kind.name,
       'creatorId': creatorId,
       'memberIds': memberIds,
       if (memberNames.isNotEmpty) 'memberNames': memberNames,
+      if (cleanCurrency != null) 'currency': cleanCurrency,
       'createdAt': createdAt != null
           ? Timestamp.fromDate(createdAt!)
           : FieldValue.serverTimestamp(),
@@ -59,6 +67,12 @@ class Group {
       });
     }
 
+    final currencyRaw = map['currency'];
+    String? currency;
+    if (currencyRaw is String && currencyRaw.trim().isNotEmpty) {
+      currency = currencyRaw.trim().toUpperCase();
+    }
+
     DateTime? createdAt;
     final createdRaw = map['createdAt'];
     if (createdRaw is Timestamp) {
@@ -79,6 +93,7 @@ class Group {
       creatorId: map['creatorId'] as String? ?? '',
       memberIds: memberIds,
       memberNames: memberNames,
+      currency: currency,
       createdAt: createdAt,
     );
   }

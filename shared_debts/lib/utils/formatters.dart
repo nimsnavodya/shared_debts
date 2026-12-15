@@ -3,11 +3,32 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../models/group.dart';
 
 /// Formats a numeric amount without trailing ".00" for whole numbers.
-String formatAmount(double amount) {
-  if (amount == amount.roundToDouble()) {
-    return amount.toStringAsFixed(0);
+///
+/// When [currency] is provided (e.g. 'USD', 'LKR'), prefixes the amount with
+/// the currency code without converting the numeric value. When [currency] is
+/// null or empty (such as an existing group without a currency set), returns
+/// only the plain formatted number without guessing a currency.
+String formatAmount(double amount, {String? currency}) {
+  final number = amount == amount.roundToDouble()
+      ? amount.toStringAsFixed(0)
+      : amount.toStringAsFixed(2);
+  final code = currency?.trim().toUpperCase();
+  if (code == null || code.isEmpty) {
+    return number;
   }
-  return amount.toStringAsFixed(2);
+  return '$code $number';
+}
+
+/// Formats a signed member balance (e.g. '+USD 50', '-USD 50', 'USD 0').
+String formatSignedBalance(double balance, {String? currency}) {
+  final clean = balance.abs() < 0.00001 ? 0.0 : balance;
+  if (clean > 0) {
+    return '+${formatAmount(clean, currency: currency)}';
+  }
+  if (clean < 0) {
+    return '-${formatAmount(clean.abs(), currency: currency)}';
+  }
+  return formatAmount(0, currency: currency);
 }
 
 bool _isUsableName(String? value, String uid) {

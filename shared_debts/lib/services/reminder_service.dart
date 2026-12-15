@@ -8,6 +8,7 @@ import '../models/group.dart';
 import '../models/payment.dart';
 import '../models/reminder_settings.dart';
 import '../models/trip_expense.dart';
+import '../utils/formatters.dart';
 import 'group_service.dart';
 
 /// Abstraction over local notifications to allow clean unit and widget testing.
@@ -132,19 +133,23 @@ class _ScheduledSignature {
   const _ScheduledSignature({
     required this.owedAmount,
     required this.intervalDays,
+    this.currency,
   });
 
   final double owedAmount;
   final int intervalDays;
+  final String? currency;
 
   @override
   bool operator ==(Object other) =>
       other is _ScheduledSignature &&
       (other.owedAmount - owedAmount).abs() < 0.005 &&
-      other.intervalDays == intervalDays;
+      other.intervalDays == intervalDays &&
+      other.currency == currency;
 
   @override
-  int get hashCode => Object.hash(owedAmount.toStringAsFixed(2), intervalDays);
+  int get hashCode =>
+      Object.hash(owedAmount.toStringAsFixed(2), intervalDays, currency);
 }
 
 /// Manages personal payment reminders for the signed-in member.
@@ -166,13 +171,6 @@ class ReminderService {
 
   static int notificationIdForGroup(String groupId) {
     return groupId.hashCode & 0x7FFFFFFF;
-  }
-
-  String _formatAmount(double amount) {
-    if (amount == amount.roundToDouble()) {
-      return amount.toStringAsFixed(0);
-    }
-    return amount.toStringAsFixed(2);
   }
 
   Future<bool> requestPermission() async {
@@ -228,6 +226,7 @@ class ReminderService {
     final signature = _ScheduledSignature(
       owedAmount: owedAmount,
       intervalDays: settings.intervalDays,
+      currency: group.currency,
     );
 
     if (_scheduledSignatures[group.id] == signature) {
@@ -248,7 +247,7 @@ class ReminderService {
         id: notifId,
         title: 'Payment reminder: ${group.name}',
         body:
-            'You have a remaining unpaid balance of ${_formatAmount(owedAmount)}.',
+            'You have a remaining unpaid balance of ${formatAmount(owedAmount, currency: group.currency)}.',
         scheduledAt: scheduledAt,
       );
       _scheduledSignatures[group.id] = signature;

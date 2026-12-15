@@ -10,6 +10,7 @@ import '../services/auth_service.dart';
 import '../services/group_service.dart';
 import '../services/reminder_service.dart';
 import '../utils/formatters.dart';
+import '../widgets/choose_currency_dialog.dart';
 import 'group_activity_screen.dart';
 
 class GroupDetailsScreen extends StatefulWidget {
@@ -92,7 +93,45 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     );
   }
 
-  String _formatAmount(double amount) => formatAmount(amount);
+  String? get _activeCurrency =>
+      (_activeGroup.id.isNotEmpty ? _activeGroup : widget.group).currency;
+
+  String _formatAmount(double amount) =>
+      formatAmount(amount, currency: _activeCurrency);
+
+  Future<void> _openChooseCurrencyDialog(Group group) async {
+    final userId = _currentUser?.uid;
+    if (userId == null || userId != group.creatorId || group.hasCurrency) {
+      return;
+    }
+
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (_) => ChooseCurrencyDialog(groupName: group.name),
+    );
+
+    if (!mounted || chosen == null) return;
+
+    try {
+      await _groupService.setGroupCurrency(
+        groupId: group.id,
+        userId: userId,
+        currency: chosen,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Currency set to $chosen')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to set currency: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
 
   void _openActivityHistory(Group group) {
     Navigator.push(
@@ -136,6 +175,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         members: members,
         currentUserId: _currentUser?.uid,
         formatMemberLabel: _formatMemberLabel,
+        currency: _activeCurrency,
       ),
     );
 
@@ -179,6 +219,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         currentUserId: _currentUser?.uid,
         formatMemberLabel: _formatMemberLabel,
         formatAmount: _formatAmount,
+        currency: _activeCurrency,
       ),
     );
 
@@ -286,7 +327,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                   ),
                 ),
                 Text(
-                  '${isTrip ? 'Trip' : 'Shared group'} · ${group.memberCount} members',
+                  '${isTrip ? 'Trip' : 'Shared group'} · ${group.memberCount} members'
+                  '${group.hasCurrency ? ' · ${group.currency}' : ''}',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Theme.of(context).colorScheme.outline,
                       ),
@@ -418,6 +460,21 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
 
                       return CustomScrollView(
                         slivers: [
+                          // -----------------------------------------------------------
+                          // Missing Currency Prompt (for existing groups without one)
+                          // -----------------------------------------------------------
+                          if (!group.hasCurrency)
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                                child: _buildMissingCurrencyBanner(
+                                  context,
+                                  group,
+                                ),
+                              ),
+                            ),
+
                           // -----------------------------------------------------------
                           // Member Balances & Activity Button Section
                           // -----------------------------------------------------------
@@ -765,6 +822,109 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     );
   }
 
+  Widget _buildMissingCurrencyBanner(BuildContext context, Group group) {
+    final isCreator =
+        _currentUser != null && _currentUser!.uid == group.creatorId;
+
+    if (isCreator) {
+      return Card(
+        elevation: 0,
+        margin: EdgeInsets.zero,
+        color: Colors.amber.shade50,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: Colors.amber.shade200),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.currency_exchange,
+                    size: 20,
+                    color: Colors.amber.shade900,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Currency not set',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 14,
+                        color: Colors.amber.shade900,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Choose the currency for this group. Existing stored amounts '
+                'will stay the same and will not be converted.',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Colors.amber.shade900,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.tonal(
+                  onPressed: () => _openChooseCurrencyDialog(group),
+                  child: const Text('Choose currency'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Card(
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      color: Theme.of(context)
+          .colorScheme
+          .surfaceContainerHighest
+          .withValues(alpha: 0.6),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: Theme.of(context)
+              .colorScheme
+              .outlineVariant
+              .withValues(alpha: 0.5),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            Icon(
+              Icons.info_outline,
+              size: 18,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Currency not set yet. Ask the group creator to choose a '
+                'currency for this group.',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildMemberBalanceRow({
     required String memberId,
     required double balance,
@@ -788,7 +948,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     } else {
       statusColor = Colors.grey.shade600;
       statusText = 'settled up';
-      balanceText = '0';
+      balanceText = _formatAmount(0);
     }
 
     return Padding(
@@ -855,7 +1015,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       builder: (_) => _RequestPaymentDialog(
         payerLabel: _formatMemberLabel(suggestion.payerId),
         recipientLabel: _formatMemberLabel(suggestion.recipientId),
-        initialAmount: _formatAmount(suggestion.amount),
+        initialAmount: formatAmount(suggestion.amount),
+        currency: _activeCurrency,
       ),
     );
 
@@ -1396,11 +1557,13 @@ class _AddDebtDialog extends StatefulWidget {
     required this.members,
     required this.currentUserId,
     required this.formatMemberLabel,
+    this.currency,
   });
 
   final List<String> members;
   final String? currentUserId;
   final String Function(String) formatMemberLabel;
+  final String? currency;
 
   @override
   State<_AddDebtDialog> createState() => _AddDebtDialogState();
@@ -1543,9 +1706,11 @@ class _AddDebtDialogState extends State<_AddDebtDialog> {
               const SizedBox(height: 16),
 
               // Amount input
-              const Text(
-                'Amount',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+              Text(
+                widget.currency != null
+                    ? 'Amount (${widget.currency})'
+                    : 'Amount',
+                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
               ),
               const SizedBox(height: 6),
               TextFormField(
@@ -1614,11 +1779,13 @@ class _RequestPaymentDialog extends StatefulWidget {
     required this.payerLabel,
     required this.recipientLabel,
     required this.initialAmount,
+    this.currency,
   });
 
   final String payerLabel;
   final String recipientLabel;
   final String initialAmount;
+  final String? currency;
 
   @override
   State<_RequestPaymentDialog> createState() => _RequestPaymentDialogState();
@@ -1675,9 +1842,11 @@ class _RequestPaymentDialogState extends State<_RequestPaymentDialog> {
               controller: _amountController,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                labelText: 'Amount paid',
-                border: OutlineInputBorder(),
+              decoration: InputDecoration(
+                labelText: widget.currency != null
+                    ? 'Amount paid (${widget.currency})'
+                    : 'Amount paid',
+                border: const OutlineInputBorder(),
               ),
               validator: (val) {
                 if (val == null || val.trim().isEmpty) {
@@ -1738,12 +1907,14 @@ class _AddExpenseDialog extends StatefulWidget {
     required this.currentUserId,
     required this.formatMemberLabel,
     required this.formatAmount,
+    this.currency,
   });
 
   final List<String> members;
   final String? currentUserId;
   final String Function(String) formatMemberLabel;
   final String Function(double) formatAmount;
+  final String? currency;
 
   @override
   State<_AddExpenseDialog> createState() => _AddExpenseDialogState();
@@ -1862,10 +2033,12 @@ class _AddExpenseDialogState extends State<_AddExpenseDialog> {
                 controller: _amountController,
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                  labelText: 'Total amount',
+                decoration: InputDecoration(
+                  labelText: widget.currency != null
+                      ? 'Total amount (${widget.currency})'
+                      : 'Total amount',
                   hintText: 'e.g. 300',
-                  border: OutlineInputBorder(),
+                  border: const OutlineInputBorder(),
                 ),
                 onChanged: (_) => setState(() {}),
                 validator: (val) {

@@ -7,6 +7,8 @@ import '../models/reminder_settings.dart';
 import '../services/auth_service.dart';
 import '../services/group_service.dart';
 import '../services/reminder_service.dart';
+import '../utils/currencies.dart';
+import '../widgets/choose_currency_dialog.dart';
 import 'group_details_screen.dart';
 
 class GroupsScreen extends StatefulWidget {
@@ -178,12 +180,45 @@ class _GroupsScreenState extends State<GroupsScreen>
         kind: formResult.kind,
         creatorId: effectiveUserId,
         creatorName: _currentUser?.displayName,
+        currency: formResult.currency,
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Failed to save group: $e'),
+          backgroundColor: Colors.red,
+        ),
+      );
+    }
+  }
+
+  Future<void> _chooseCurrencyForGroup(Group group) async {
+    final userId = _currentUser?.uid;
+    if (userId == null || userId != group.creatorId) return;
+
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (_) => ChooseCurrencyDialog(groupName: group.name),
+    );
+
+    if (!mounted || chosen == null) return;
+
+    try {
+      await _groupService.setGroupCurrency(
+        groupId: group.id,
+        userId: userId,
+        currency: chosen,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Currency set to $chosen')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to set currency: $e'),
           backgroundColor: Colors.red,
         ),
       );
@@ -433,48 +468,133 @@ class _GroupsScreenState extends State<GroupsScreen>
                       itemBuilder: (context, index) {
                         final group = groups[index];
                         final isTrip = group.kind == GroupKind.trip;
+                        final isCreator =
+                            user != null && user.uid == group.creatorId;
 
                         return Card(
                           margin: EdgeInsets.zero,
                           shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(8),
                           ),
-                          child: ListTile(
-                            leading: CircleAvatar(
-                              child: Icon(
-                                isTrip
-                                    ? Icons.flight_takeoff_outlined
-                                    : Icons.groups_outlined,
-                              ),
-                            ),
-                            title: Text(
-                              group.name,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            subtitle: Text(
-                              '${isTrip ? 'Trip' : 'Shared group'}'
-                              ' · ${group.memberCount} member',
-                            ),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.link),
-                              tooltip: 'Create invitation',
-                              onPressed: () => _createInvitation(group),
-                            ),
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => GroupDetailsScreen(
-                                    group: group,
-                                    groupService: _groupService,
-                                    authService: _authService,
-                                    reminderService: _reminderService,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ListTile(
+                                leading: CircleAvatar(
+                                  child: Icon(
+                                    isTrip
+                                        ? Icons.flight_takeoff_outlined
+                                        : Icons.groups_outlined,
                                   ),
                                 ),
-                              );
-                            },
+                                title: Text(
+                                  group.name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  '${isTrip ? 'Trip' : 'Shared group'}'
+                                  ' · ${group.memberCount} member',
+                                ),
+                                trailing: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (group.hasCurrency)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .secondaryContainer,
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                        ),
+                                        child: Text(
+                                          group.currency!,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .onSecondaryContainer,
+                                          ),
+                                        ),
+                                      ),
+                                    IconButton(
+                                      icon: const Icon(Icons.link),
+                                      tooltip: 'Create invitation',
+                                      onPressed: () => _createInvitation(group),
+                                    ),
+                                  ],
+                                ),
+                                onTap: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => GroupDetailsScreen(
+                                        group: group,
+                                        groupService: _groupService,
+                                        authService: _authService,
+                                        reminderService: _reminderService,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                              if (!group.hasCurrency && isCreator)
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.fromLTRB(
+                                    14,
+                                    6,
+                                    10,
+                                    6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.amber.shade50,
+                                    borderRadius: const BorderRadius.vertical(
+                                      bottom: Radius.circular(8),
+                                    ),
+                                    border: Border(
+                                      top: BorderSide(
+                                        color: Colors.amber.shade200,
+                                      ),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.currency_exchange,
+                                        size: 16,
+                                        color: Colors.amber.shade900,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          'Currency not set',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: Colors.amber.shade900,
+                                          ),
+                                        ),
+                                      ),
+                                      TextButton(
+                                        onPressed: () =>
+                                            _chooseCurrencyForGroup(group),
+                                        style: TextButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                        ),
+                                        child: const Text('Choose currency'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
                           ),
                         );
                       },
@@ -585,10 +705,12 @@ class _CreateGroupFormResult {
   const _CreateGroupFormResult({
     required this.name,
     required this.kind,
+    required this.currency,
   });
 
   final String name;
   final GroupKind kind;
+  final String currency;
 }
 
 class _CreateGroupDialog extends StatefulWidget {
@@ -602,6 +724,7 @@ class _CreateGroupDialogState extends State<_CreateGroupDialog> {
   final _nameController = TextEditingController();
   final _formKey = GlobalKey<FormState>();
   var _selectedKind = GroupKind.shared;
+  var _selectedCurrency = defaultNewGroupCurrency;
 
   @override
   void dispose() {
@@ -617,6 +740,7 @@ class _CreateGroupDialogState extends State<_CreateGroupDialog> {
       _CreateGroupFormResult(
         name: _nameController.text.trim(),
         kind: _selectedKind,
+        currency: _selectedCurrency,
       ),
     );
   }
@@ -625,55 +749,88 @@ class _CreateGroupDialogState extends State<_CreateGroupDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Text('Create a group'),
-      content: Form(
-        key: _formKey,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextFormField(
-              controller: _nameController,
-              autofocus: true,
-              textCapitalization: TextCapitalization.words,
-              decoration: const InputDecoration(
-                labelText: 'Group name',
-                hintText: 'For example, Ella Trip',
-                border: OutlineInputBorder(),
-              ),
-              validator: (value) {
-                if (value == null || value.trim().isEmpty) {
-                  return 'Enter a group name';
-                }
-                return null;
-              },
-            ),
-            const SizedBox(height: 20),
-            const Text('Group type'),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<GroupKind>(
-                segments: const [
-                  ButtonSegment(
-                    value: GroupKind.shared,
-                    label: Text('Shared'),
-                    icon: Icon(Icons.groups_outlined),
-                  ),
-                  ButtonSegment(
-                    value: GroupKind.trip,
-                    label: Text('Trip'),
-                    icon: Icon(Icons.flight_takeoff_outlined),
-                  ),
-                ],
-                selected: {_selectedKind},
-                onSelectionChanged: (selection) {
-                  setState(() {
-                    _selectedKind = selection.first;
-                  });
+      content: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextFormField(
+                controller: _nameController,
+                autofocus: true,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(
+                  labelText: 'Group name',
+                  hintText: 'For example, Ella Trip',
+                  border: OutlineInputBorder(),
+                ),
+                validator: (value) {
+                  if (value == null || value.trim().isEmpty) {
+                    return 'Enter a group name';
+                  }
+                  return null;
                 },
               ),
-            ),
-          ],
+              const SizedBox(height: 20),
+              const Text('Group type'),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<GroupKind>(
+                  segments: const [
+                    ButtonSegment(
+                      value: GroupKind.shared,
+                      label: Text('Shared'),
+                      icon: Icon(Icons.groups_outlined),
+                    ),
+                    ButtonSegment(
+                      value: GroupKind.trip,
+                      label: Text('Trip'),
+                      icon: Icon(Icons.flight_takeoff_outlined),
+                    ),
+                  ],
+                  selected: {_selectedKind},
+                  onSelectionChanged: (selection) {
+                    setState(() {
+                      _selectedKind = selection.first;
+                    });
+                  },
+                ),
+              ),
+              const SizedBox(height: 20),
+              const Text('Currency'),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: _selectedCurrency,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                ),
+                items: supportedCurrencies.map((option) {
+                  return DropdownMenuItem<String>(
+                    value: option.code,
+                    child: Text(option.displayLabel),
+                  );
+                }).toList(),
+                onChanged: (value) {
+                  if (value != null) {
+                    setState(() => _selectedCurrency = value);
+                  }
+                },
+                validator: (value) {
+                  if (value == null || !isSupportedCurrency(value)) {
+                    return 'Select a currency';
+                  }
+                  return null;
+                },
+              ),
+            ],
+          ),
         ),
       ),
       actions: [

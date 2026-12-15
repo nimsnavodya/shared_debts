@@ -84,7 +84,7 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                 ),
                 Text(
-                  group.name,
+                  '${group.name}${group.hasCurrency ? ' · ${group.currency}' : ''}',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Theme.of(context).colorScheme.outline,
                       ),
@@ -466,8 +466,9 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
     GroupActivity activity,
   ) {
     final actor = _resolveName(group, activity.actorId);
-    final amountText =
-        activity.amount != null ? formatAmount(activity.amount!) : null;
+    final amountText = activity.amount != null
+        ? formatAmount(activity.amount!, currency: group.currency)
+        : null;
 
     switch (activity.type) {
       case GroupActivityType.debtAdded:
