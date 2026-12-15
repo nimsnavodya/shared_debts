@@ -378,7 +378,8 @@ class GroupService {
     final cleanUserName = _cleanProfileName(userName, userId);
     final firestore = _firestore;
     if (firestore != null) {
-      final invDoc = await firestore.collection('invitations').doc(token).get();
+      final invRef = firestore.collection('invitations').doc(token);
+      final invDoc = await invRef.get();
       if (!invDoc.exists) throw Exception('Invalid invitation');
       final groupId = invDoc.data()?['groupId'] as String?;
       if (groupId == null) throw Exception('Malformed invitation');
@@ -402,18 +403,11 @@ class GroupService {
         'groupId': groupId,
         'type': GroupActivityType.memberJoined.storageValue,
         'actorId': userId,
-        'actorName': ?cleanUserName,
         'recordId': token,
         'createdAt': FieldValue.serverTimestamp(),
       });
+      batch.delete(invRef);
       await batch.commit();
-
-      // Delete invitation after use
-      try {
-        await firestore.collection('invitations').doc(token).delete();
-      } catch (e) {
-        debugPrint('GroupService: Note, could not delete used invitation: $e');
-      }
     } else {
       final inv = _inMemoryInvitations[token];
       if (inv == null) throw Exception('Invalid invitation');
@@ -446,7 +440,6 @@ class GroupService {
           groupId: groupId,
           type: GroupActivityType.memberJoined,
           actorId: userId,
-          actorName: cleanUserName,
           recordId: token,
           createdAt: DateTime.now(),
         ),
@@ -529,7 +522,6 @@ class GroupService {
     required double amount,
     String? note,
     required String creatorId,
-    String? actorName,
   }) async {
     if (amount <= 0) {
       throw Exception('Amount must be positive');
@@ -544,7 +536,6 @@ class GroupService {
     final firestore = _firestore;
     final now = DateTime.now();
     final cleanNote = (note != null && note.trim().isNotEmpty) ? note.trim() : null;
-    final cleanActorName = _cleanProfileName(actorName, creatorId);
     final targetUserId = creatorId == debtorId ? creditorId : debtorId;
 
     if (firestore != null) {
@@ -571,7 +562,6 @@ class GroupService {
         'groupId': groupId,
         'type': GroupActivityType.debtAdded.storageValue,
         'actorId': creatorId,
-        'actorName': ?cleanActorName,
         'recordId': docRef.id,
         'targetUserId': targetUserId,
         'debtorId': debtorId,
@@ -621,7 +611,6 @@ class GroupService {
         groupId: groupId,
         type: GroupActivityType.debtAdded,
         actorId: creatorId,
-        actorName: cleanActorName,
         recordId: debt.id,
         targetUserId: targetUserId,
         debtorId: debtorId,
@@ -681,7 +670,6 @@ class GroupService {
     required String recipientId,
     required double amount,
     String? note,
-    String? actorName,
   }) async {
     if (amount <= 0) {
       throw Exception('Payment amount must be positive');
@@ -699,7 +687,6 @@ class GroupService {
     final now = DateTime.now();
     final cleanNote =
         (note != null && note.trim().isNotEmpty) ? note.trim() : null;
-    final cleanActorName = _cleanProfileName(actorName, payerId);
 
     if (firestore != null) {
       final groupRef = firestore.collection('groups').doc(groupId);
@@ -726,7 +713,6 @@ class GroupService {
         'groupId': groupId,
         'type': GroupActivityType.paymentRequested.storageValue,
         'actorId': payerId,
-        'actorName': ?cleanActorName,
         'recordId': docRef.id,
         'targetUserId': recipientId,
         'payerId': payerId,
@@ -777,7 +763,6 @@ class GroupService {
         groupId: groupId,
         type: GroupActivityType.paymentRequested,
         actorId: payerId,
-        actorName: cleanActorName,
         recordId: payment.id,
         targetUserId: recipientId,
         payerId: payerId,
@@ -794,7 +779,6 @@ class GroupService {
     required String groupId,
     required String paymentId,
     required String userId,
-    String? actorName,
   }) async {
     if (groupId.trim().isEmpty ||
         paymentId.trim().isEmpty ||
@@ -802,7 +786,6 @@ class GroupService {
       throw Exception('Group ID, payment ID, and user ID are required');
     }
 
-    final cleanActorName = _cleanProfileName(actorName, userId);
     final firestore = _firestore;
     if (firestore != null) {
       final groupRef = firestore.collection('groups').doc(groupId);
@@ -840,7 +823,6 @@ class GroupService {
           'groupId': groupId,
           'type': GroupActivityType.paymentConfirmed.storageValue,
           'actorId': userId,
-          'actorName': ?cleanActorName,
           'recordId': paymentId,
           'targetUserId': existing.payerId,
           'payerId': existing.payerId,
@@ -891,7 +873,6 @@ class GroupService {
         groupId: groupId,
         type: GroupActivityType.paymentConfirmed,
         actorId: userId,
-        actorName: cleanActorName,
         recordId: existing.id,
         targetUserId: existing.payerId,
         payerId: existing.payerId,
@@ -907,7 +888,6 @@ class GroupService {
     required String groupId,
     required String paymentId,
     required String userId,
-    String? actorName,
   }) async {
     if (groupId.trim().isEmpty ||
         paymentId.trim().isEmpty ||
@@ -915,7 +895,6 @@ class GroupService {
       throw Exception('Group ID, payment ID, and user ID are required');
     }
 
-    final cleanActorName = _cleanProfileName(actorName, userId);
     final firestore = _firestore;
     if (firestore != null) {
       final groupRef = firestore.collection('groups').doc(groupId);
@@ -953,7 +932,6 @@ class GroupService {
           'groupId': groupId,
           'type': GroupActivityType.paymentCancelled.storageValue,
           'actorId': userId,
-          'actorName': ?cleanActorName,
           'recordId': paymentId,
           'targetUserId': existing.recipientId,
           'payerId': existing.payerId,
@@ -1004,7 +982,6 @@ class GroupService {
         groupId: groupId,
         type: GroupActivityType.paymentCancelled,
         actorId: userId,
-        actorName: cleanActorName,
         recordId: existing.id,
         targetUserId: existing.recipientId,
         payerId: existing.payerId,
@@ -1243,7 +1220,6 @@ class GroupService {
     required List<String> participantIds,
     String? note,
     required String creatorId,
-    String? actorName,
   }) async {
     final cleanTitle = title.trim();
     if (cleanTitle.isEmpty) {
@@ -1272,7 +1248,6 @@ class GroupService {
     );
     final cleanNote =
         (note != null && note.trim().isNotEmpty) ? note.trim() : null;
-    final cleanActorName = _cleanProfileName(actorName, creatorId);
     final firestore = _firestore;
     final now = DateTime.now();
 
@@ -1302,7 +1277,6 @@ class GroupService {
         'groupId': groupId,
         'type': GroupActivityType.expenseAdded.storageValue,
         'actorId': creatorId,
-        'actorName': ?cleanActorName,
         'recordId': docRef.id,
         'paidById': paidById,
         'amount': amount,
@@ -1368,7 +1342,6 @@ class GroupService {
         groupId: groupId,
         type: GroupActivityType.expenseAdded,
         actorId: creatorId,
-        actorName: cleanActorName,
         recordId: expense.id,
         paidById: paidById,
         amount: amount,

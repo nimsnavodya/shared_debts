@@ -52,23 +52,14 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
 
   User? get _currentUser => _authService.currentUser;
 
-  String _resolveName(
-    Group group,
-    String? memberId, {
-    String? fallbackName,
-  }) {
+  String _resolveName(Group group, String? memberId) {
     if (memberId == null || memberId.trim().isEmpty) {
-      final cleanFallback = fallbackName?.trim();
-      if (cleanFallback != null && cleanFallback.isNotEmpty) {
-        return cleanFallback;
-      }
       return 'Group member';
     }
     return formatMemberLabel(
       memberId: memberId,
       group: group,
       currentUser: _currentUser,
-      fallbackName: fallbackName,
     );
   }
 
@@ -474,11 +465,7 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
     Group group,
     GroupActivity activity,
   ) {
-    final actor = _resolveName(
-      group,
-      activity.actorId,
-      fallbackName: activity.actorName,
-    );
+    final actor = _resolveName(group, activity.actorId);
     final amountText =
         activity.amount != null ? formatAmount(activity.amount!) : null;
 
@@ -513,7 +500,6 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
         final recipient = _resolveName(
           group,
           activity.recipientId ?? activity.targetUserId,
-          fallbackName: activity.targetName,
         );
         return _ActivityPresentation(
           icon: Icons.send_outlined,
@@ -527,7 +513,6 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
         final payer = _resolveName(
           group,
           activity.payerId ?? activity.targetUserId,
-          fallbackName: activity.targetName,
         );
         return _ActivityPresentation(
           icon: Icons.check_circle_outline,
@@ -541,7 +526,6 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
         final recipient = _resolveName(
           group,
           activity.recipientId ?? activity.targetUserId,
-          fallbackName: activity.targetName,
         );
         return _ActivityPresentation(
           icon: Icons.cancel_outlined,

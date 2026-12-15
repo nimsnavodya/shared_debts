@@ -51,7 +51,6 @@ void main() {
         groupId: 'g1',
         type: GroupActivityType.debtAdded,
         actorId: 'u1',
-        actorName: 'Nimsara',
         recordId: 'debt_new',
         debtorId: 'u1',
         creditorId: 'u2',
@@ -92,7 +91,6 @@ void main() {
         groupId: 'g1',
         type: GroupActivityType.memberJoined,
         actorId: 'u3',
-        actorName: 'Amaya',
         recordId: 'tok_1',
         createdAt: t6,
       );
@@ -118,8 +116,7 @@ void main() {
         ],
       );
 
-      // Recorded activity kept its actorName instead of being replaced by backfilled version
-      expect(timeline[3].actorName, 'Nimsara');
+      // Recorded activity takes precedence over backfilled record
       expect(timeline[3].isBackfilled, isFalse);
       expect(timeline[5].isBackfilled, isTrue);
     });
@@ -226,7 +223,6 @@ void main() {
         amount: 120,
         note: 'Train tickets',
         creatorId: 'uid_nimsara_999',
-        actorName: 'Nimsara',
       );
 
       // 3. Trip expense added
@@ -237,7 +233,6 @@ void main() {
         paidById: 'uid_nimsara_999',
         participantIds: const ['uid_nimsara_999', 'uid_kasun_888'],
         creatorId: 'uid_nimsara_999',
-        actorName: 'Nimsara',
       );
 
       // 4. Payment request sent + 5. Payment confirmed
@@ -246,13 +241,11 @@ void main() {
         payerId: 'uid_kasun_888',
         recipientId: 'uid_nimsara_999',
         amount: 100,
-        actorName: 'Kasun',
       );
       await service.confirmPayment(
         groupId: group.id,
         paymentId: p1.id,
         userId: 'uid_nimsara_999',
-        actorName: 'Nimsara',
       );
 
       // 6. Second payment request sent + cancelled
@@ -261,13 +254,11 @@ void main() {
         payerId: 'uid_kasun_888',
         recipientId: 'uid_nimsara_999',
         amount: 50,
-        actorName: 'Kasun',
       );
       await service.cancelPayment(
         groupId: group.id,
         paymentId: p2.id,
         userId: 'uid_kasun_888',
-        actorName: 'Kasun',
       );
 
       final activities = await service.fetchActivitiesOnce(
@@ -428,23 +419,13 @@ void main() {
         },
       );
 
-      // Stored profile name
+      // Stored profile name from trusted memberNames
       expect(
         formatMemberLabel(
           memberId: 'firebase_uid_member2_67890',
           group: group,
         ),
         'Kasun',
-      );
-
-      // Fallback to activity-captured name
-      expect(
-        formatMemberLabel(
-          memberId: 'firebase_uid_member3_abcde',
-          group: group,
-          fallbackName: 'Amaya',
-        ),
-        'Amaya',
       );
 
       // Fallback when no profile name exists for creator or indexed member
@@ -518,20 +499,17 @@ void main() {
         paidById: 'raw_uid_alice_001',
         participantIds: const ['raw_uid_alice_001', 'raw_uid_bob_002'],
         creatorId: 'raw_uid_alice_001',
-        actorName: 'Alice',
       );
       final payment = await service.requestPayment(
         groupId: group.id,
         payerId: 'raw_uid_bob_002',
         recipientId: 'raw_uid_alice_001',
         amount: 80,
-        actorName: 'Bob',
       );
       await service.confirmPayment(
         groupId: group.id,
         paymentId: payment.id,
         userId: 'raw_uid_alice_001',
-        actorName: 'Alice',
       );
 
       final auth = _TestAuthService(

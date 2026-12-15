@@ -55,9 +55,7 @@ class GroupActivity {
     required this.type,
     required this.actorId,
     required this.recordId,
-    this.actorName,
     this.targetUserId,
-    this.targetName,
     this.debtorId,
     this.creditorId,
     this.payerId,
@@ -76,9 +74,7 @@ class GroupActivity {
   final GroupActivityType type;
   final String actorId;
   final String recordId;
-  final String? actorName;
   final String? targetUserId;
-  final String? targetName;
   final String? debtorId;
   final String? creditorId;
   final String? payerId;
@@ -120,8 +116,6 @@ class GroupActivity {
   }
 
   Map<String, dynamic> toMap() {
-    final cleanActorName = _cleanOptionalString(actorName);
-    final cleanTargetName = _cleanOptionalString(targetName);
     final cleanTitle = _cleanOptionalString(title);
     final cleanNote = _cleanOptionalString(note);
 
@@ -130,9 +124,7 @@ class GroupActivity {
       'type': type.storageValue,
       'actorId': actorId,
       'recordId': recordId,
-      'actorName': ?cleanActorName,
       'targetUserId': ?_cleanOptionalString(targetUserId),
-      'targetName': ?cleanTargetName,
       'debtorId': ?_cleanOptionalString(debtorId),
       'creditorId': ?_cleanOptionalString(creditorId),
       'payerId': ?_cleanOptionalString(payerId),
@@ -173,9 +165,7 @@ class GroupActivity {
       type: type,
       actorId: map['actorId'] as String? ?? '',
       recordId: map['recordId'] as String? ?? '',
-      actorName: _cleanOptionalString(map['actorName'] as String?),
       targetUserId: _cleanOptionalString(map['targetUserId'] as String?),
-      targetName: _cleanOptionalString(map['targetName'] as String?),
       debtorId: _cleanOptionalString(map['debtorId'] as String?),
       creditorId: _cleanOptionalString(map['creditorId'] as String?),
       payerId: _cleanOptionalString(map['payerId'] as String?),

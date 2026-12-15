@@ -150,7 +150,6 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         amount: result.amount,
         note: result.note,
         creatorId: creatorId,
-        actorName: _currentUser?.displayName,
       );
 
       if (!mounted) return;
@@ -195,7 +194,6 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         participantIds: result.participantIds,
         note: result.note,
         creatorId: creatorId,
-        actorName: _currentUser?.displayName,
       );
 
       if (!mounted) return;
@@ -870,7 +868,6 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         recipientId: suggestion.recipientId,
         amount: result.amount,
         note: result.note,
-        actorName: _currentUser?.displayName,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -895,7 +892,6 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         groupId: widget.group.id,
         paymentId: payment.id,
         userId: userId,
-        actorName: _currentUser?.displayName,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -920,7 +916,6 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         groupId: widget.group.id,
         paymentId: payment.id,
         userId: userId,
-        actorName: _currentUser?.displayName,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

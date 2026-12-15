@@ -16,13 +16,12 @@ bool _isUsableName(String? value, String uid) {
   return trimmed.isNotEmpty && trimmed != uid;
 }
 
-/// Resolves a human-readable display name for [memberId] without ever exposing
-/// raw Firebase UIDs.
+/// Resolves a human-readable display name for [memberId] from trusted member
+/// data without ever exposing raw Firebase UIDs.
 String formatMemberLabel({
   required String memberId,
   required Group group,
   User? currentUser,
-  String? fallbackName,
 }) {
   final cleanId = memberId.trim();
   if (cleanId.isEmpty) {
@@ -37,19 +36,12 @@ String formatMemberLabel({
     if (_isUsableName(storedName, cleanId)) {
       return '${storedName!.trim()} (You)';
     }
-    if (_isUsableName(fallbackName, cleanId)) {
-      return '${fallbackName!.trim()} (You)';
-    }
     return 'You';
   }
 
   final storedName = group.memberNames[cleanId];
   if (_isUsableName(storedName, cleanId)) {
     return storedName!.trim();
-  }
-
-  if (_isUsableName(fallbackName, cleanId)) {
-    return fallbackName!.trim();
   }
 
   if (cleanId == group.creatorId) {

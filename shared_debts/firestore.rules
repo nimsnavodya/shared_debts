@@ -28,6 +28,7 @@ service cloud.firestore {
                        || (
                          request.resource.data.memberNames is map
                          && request.resource.data.memberNames.keys().hasOnly([request.auth.uid])
+                         && request.auth.uid in request.resource.data.memberNames
                          && request.resource.data.memberNames[request.auth.uid] is string
                          && request.resource.data.memberNames[request.auth.uid].size() > 0
                          && request.resource.data.memberNames[request.auth.uid].size() <= 80
@@ -281,11 +282,6 @@ service cloud.firestore {
           return groupExists() && request.auth.uid in getGroup().memberIds;
         }
 
-        function validOptionalActorName(d) {
-          return !('actorName' in d)
-            || (d.actorName is string && d.actorName.size() > 0 && d.actorName.size() <= 80);
-        }
-
         function validOptionalNote(d, source) {
           return (!('note' in d) && !('note' in source))
             || ('note' in d && 'note' in source && d.note == source.note);
@@ -305,7 +301,7 @@ service cloud.firestore {
           return isGroupMember()
             && activityId == 'debt_added_' + d.recordId
             && d.keys().hasOnly([
-                 'groupId', 'type', 'actorId', 'actorName', 'recordId',
+                 'groupId', 'type', 'actorId', 'recordId',
                  'targetUserId', 'debtorId', 'creditorId', 'amount', 'note', 'createdAt'
                ])
             && !exists(debtPath)
@@ -328,7 +324,7 @@ service cloud.firestore {
             && getGroup().kind == 'trip'
             && activityId == 'expense_added_' + d.recordId
             && d.keys().hasOnly([
-                 'groupId', 'type', 'actorId', 'actorName', 'recordId',
+                 'groupId', 'type', 'actorId', 'recordId',
                  'paidById', 'amount', 'title', 'participantCount', 'note', 'createdAt'
                ])
             && !exists(expensePath)
@@ -352,7 +348,7 @@ service cloud.firestore {
           return isGroupMember()
             && activityId == 'payment_requested_' + d.recordId
             && d.keys().hasOnly([
-                 'groupId', 'type', 'actorId', 'actorName', 'recordId',
+                 'groupId', 'type', 'actorId', 'recordId',
                  'targetUserId', 'payerId', 'recipientId', 'amount', 'note', 'createdAt'
                ])
             && !exists(paymentPath)
@@ -376,7 +372,7 @@ service cloud.firestore {
           return isGroupMember()
             && activityId == 'payment_confirmed_' + d.recordId
             && d.keys().hasOnly([
-                 'groupId', 'type', 'actorId', 'actorName', 'recordId',
+                 'groupId', 'type', 'actorId', 'recordId',
                  'targetUserId', 'payerId', 'recipientId', 'amount', 'note', 'createdAt'
                ])
             && exists(paymentPath)
@@ -399,7 +395,7 @@ service cloud.firestore {
           return isGroupMember()
             && activityId == 'payment_cancelled_' + d.recordId
             && d.keys().hasOnly([
-                 'groupId', 'type', 'actorId', 'actorName', 'recordId',
+                 'groupId', 'type', 'actorId', 'recordId',
                  'targetUserId', 'payerId', 'recipientId', 'amount', 'note', 'createdAt'
                ])
             && exists(paymentPath)
@@ -416,7 +412,7 @@ service cloud.firestore {
           return groupExists()
             && activityId == 'member_joined_' + d.recordId
             && d.keys().hasOnly([
-                 'groupId', 'type', 'actorId', 'actorName', 'recordId', 'createdAt'
+                 'groupId', 'type', 'actorId', 'recordId', 'createdAt'
                ])
             && !(request.auth.uid in getGroup().memberIds)
             && validMemberJoinedFields(d, getAfter(groupPath).data);
@@ -425,14 +421,14 @@ service cloud.firestore {
         // Only signed-in members of this group can read its activity history
         allow read: if isSignedIn() && isGroupMember();
 
-        // Only valid, atomic group actions by members can create activity records
+        // Only valid, atomic group actions by members can create activity records.
+        // Display names are omitted here and resolved from trusted member data.
         allow create: if isSignedIn()
                       && request.resource.data.groupId == groupId
                       && request.resource.data.actorId == request.auth.uid
                       && request.resource.data.recordId is string
                       && request.resource.data.recordId.size() > 0
                       && request.resource.data.createdAt == request.time
-                      && validOptionalActorName(request.resource.data)
                       && (
                         (request.resource.data.type == 'debt_added' && validDebtAddedActivity(request.resource.data))
                         || (request.resource.data.type == 'expense_added' && validExpenseAddedActivity(request.resource.data))
@@ -463,15 +459,19 @@ service cloud.firestore {
       allow get: if isSignedIn();
       allow list: if false;
 
-      // Only the invitation creator or a verified member of the group can delete it.
-      // When an invited user joins, their UID is added to the group's memberIds first,
-      // which permits them to delete the consumed token and prevents unrelated users from disrupting it.
+      // Only the invitation creator, an existing member of the group, or the invited
+      // user consuming this exact token inside the atomic join batch can delete it.
       allow delete: if isSignedIn()
                      && (
                        request.auth.uid == resource.data.creatorId
                        || (
                          exists(/databases/$(database)/documents/groups/$(resource.data.groupId))
                          && request.auth.uid in get(/databases/$(database)/documents/groups/$(resource.data.groupId)).data.memberIds
+                       )
+                       || (
+                         existsAfter(/databases/$(database)/documents/groups/$(resource.data.groupId))
+                         && request.auth.uid in getAfter(/databases/$(database)/documents/groups/$(resource.data.groupId)).data.memberIds
+                         && getAfter(/databases/$(database)/documents/groups/$(resource.data.groupId)).data.inviteToken == invId
                        )
                      );
 

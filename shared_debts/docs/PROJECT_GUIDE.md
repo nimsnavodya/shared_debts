@@ -174,12 +174,13 @@ The app automatically calculates the net balance for each group member from all 
 - Each item clearly shows **who** did it, **what** happened, the relevant **person or amount**, any optional note, and **when** it happened.
 
 ### Readable member names (no raw Firebase UIDs)
-- When members create, join, or open a group, the app saves their Google profile display name (when available) in the group's `memberNames` map and on new activity entries.
+- When members create, join, or open a group, the app saves their Google profile display name (when available) in the group's `memberNames` map (each member can only update their own name).
+- Activity documents do **not** store copied display names; names are always resolved from trusted group member data so an activity cannot claim another member's display name.
 - If a profile name is not available yet, the app shows a clear fallback such as **You**, **Creator**, **Member 2**, or **Group member** — never a raw Firebase user ID.
 
 ### Older records vs. new activity logs
 - **Older records**: For debts, trip expenses, and payments that already existed before this feature was added, the activity screen reads those existing records directly so older history appears automatically without duplicating entries. The app never invents history (such as fake join dates for members who joined before activity logging existed).
-- **New actions (atomic writes)**: Whenever a member adds a debt, adds a trip expense, sends/confirms/cancels a payment, or joins with an invitation token, the app writes the main record and its activity entry together in a single Firestore batch or transaction. That way, if the main action fails, no misleading activity entry is created.
+- **New actions (atomic writes)**: Whenever a member adds a debt, adds a trip expense, sends/confirms/cancels a payment, or joins with an invitation token (which also consumes the invitation token in the same batch), the app writes the main record and its activity entry together in a single Firestore batch or transaction. That way, if the main action fails, no misleading activity entry is created.
 - **Screen states**: The activity screen handles loading, empty (**No activity yet**), and error states (with a **Retry** button) cleanly on phone screens.
 
 ## Personal Payment Reminders (Local Notifications)
