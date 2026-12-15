@@ -100,6 +100,10 @@ We protect user data with Firestore rules:
   - **Read**: Only signed-in members of the group can view trip expenses.
   - **Create**: Only signed-in members of the group can add an expense for that group (with a non-empty name, positive amount, valid payer in the group, and at least one sharing member).
   - **Update / Delete**: Modifying or deleting expenses is disabled to keep expense history accurate.
+- **Group Activity (`groups/{groupId}/activities/{activityId}`)**:
+  - **Read**: Only signed-in members of that group can read its activity history.
+  - **Create**: Activity entries can only be created together (in the same atomic Firestore batch or transaction) with a valid group action — adding a debt, adding a trip expense, sending a payment request, confirming or cancelling a payment, or joining the group with a valid invitation token. Fake or standalone activity entries are blocked.
+  - **Update / Delete**: Activity entries can never be edited or deleted so the group history stays trustworthy.
 
 ### Firebase Console steps to create the Firestore database
 Before Firestore can accept data in production, it must be created once in your Firebase Console:
@@ -147,7 +151,7 @@ The app automatically calculates the net balance for each group member from all 
 
 ### Group Details Screen
 - **Opening a group**: Tapping any group tile on the Groups screen opens `GroupDetailsScreen`.
-- **Top Summary**: Displays group title, kind (Shared/Trip), member count, an **Invite member** button, and an **Add debt** action.
+- **Top Summary**: Displays group title, kind (Shared/Trip), member count, an **Invite member** button, an **Add debt** action, and an **Activity** button next to **Member Balances**.
 - **Member Balances**: Shows every member's current net balance (calculated from open debts and confirmed payments).
 - **Suggested payments**: Shows the smallest number of transfers needed to settle all balances (for example, `Nimsara pays Member 2 — 400`). If everyone's balance is zero, it shows **Everyone is settled up**.
 - **Pending requests**: When a payer taps **I paid** and sends a payment request (for the full amount or a partial amount), it appears under **Pending requests**. Pending requests do not change balances yet. The payer can **Cancel** it, and the recipient can **Confirm** they received the money.
@@ -155,6 +159,28 @@ The app automatically calculates the net balance for each group member from all 
 - **Trip Expenses (Trip groups)**: On Trip groups, members can tap **Add expense** to record a shared expense (name, optional note, total amount, who paid, and which members share it — all selected by default). The cost is split equally in cents so no money is lost or created, each member's share is shown in the expense history, and balances and suggested payments update automatically without double-counting.
 - **Payment history**: Lists all confirmed and cancelled payments for the group.
 - **Add Debt Dialog**: Lets users select who owes and who receives (validating that debtor and creditor are different members), enter a positive amount, and add an optional note. If a group has fewer than 2 members, it prompts the user to invite a member first.
+
+## Group Activity History
+
+### What the activity history shows
+- Open any group and tap the **Activity** button next to **Member Balances** to view the group's chronological history, **newest first**.
+- The history shows events for actions the app supports:
+  - A debt was added
+  - A trip expense was added
+  - A payment request was sent
+  - A payment was confirmed or cancelled
+  - A new member joined the group
+- The app does **not** show edit or delete events for records that users cannot edit or delete.
+- Each item clearly shows **who** did it, **what** happened, the relevant **person or amount**, any optional note, and **when** it happened.
+
+### Readable member names (no raw Firebase UIDs)
+- When members create, join, or open a group, the app saves their Google profile display name (when available) in the group's `memberNames` map and on new activity entries.
+- If a profile name is not available yet, the app shows a clear fallback such as **You**, **Creator**, **Member 2**, or **Group member** — never a raw Firebase user ID.
+
+### Older records vs. new activity logs
+- **Older records**: For debts, trip expenses, and payments that already existed before this feature was added, the activity screen reads those existing records directly so older history appears automatically without duplicating entries. The app never invents history (such as fake join dates for members who joined before activity logging existed).
+- **New actions (atomic writes)**: Whenever a member adds a debt, adds a trip expense, sends/confirms/cancels a payment, or joins with an invitation token, the app writes the main record and its activity entry together in a single Firestore batch or transaction. That way, if the main action fails, no misleading activity entry is created.
+- **Screen states**: The activity screen handles loading, empty (**No activity yet**), and error states (with a **Retry** button) cleanly on phone screens.
 
 ## Personal Payment Reminders (Local Notifications)
 

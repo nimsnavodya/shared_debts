@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../models/debt.dart';
 import '../models/group.dart';
+import '../models/group_activity.dart';
 import '../models/payment.dart';
 import '../models/reminder_settings.dart';
 import '../models/trip_expense.dart';
@@ -41,6 +42,44 @@ class GroupService {
   final Map<String, List<TripExpense>> _inMemoryExpenses = {};
   final Map<String, StreamController<List<TripExpense>>>
       _inMemoryExpenseControllers = {};
+
+  // In-memory storage for group activities used in tests / fallback mode
+  final Map<String, List<GroupActivity>> _inMemoryActivities = {};
+  final Map<String, StreamController<List<GroupActivity>>>
+      _inMemoryActivityControllers = {};
+
+  int _inMemoryIdCounter = 0;
+
+  String _nextInMemoryId() {
+    _inMemoryIdCounter++;
+    return '${DateTime.now().microsecondsSinceEpoch}_$_inMemoryIdCounter';
+  }
+
+  String? _cleanProfileName(String? name, String userId) {
+    if (name == null) return null;
+    final trimmed = name.trim();
+    if (trimmed.isEmpty || trimmed == userId) return null;
+    return trimmed.length > 80 ? trimmed.substring(0, 80) : trimmed;
+  }
+
+  Group? _findInMemoryGroup(String groupId) {
+    for (final g in _inMemoryGroups) {
+      if (g.id == groupId) return g;
+    }
+    return null;
+  }
+
+  void _assertInMemoryMemberIfGroupExists(
+    String groupId,
+    String userId, {
+    String role = 'User',
+  }) {
+    final group = _findInMemoryGroup(groupId);
+    if (group == null) return;
+    if (!group.memberIds.contains(userId)) {
+      throw Exception('$role is not a member of this group');
+    }
+  }
 
   FirebaseFirestore? get _firestore {
     if (_customFirestore != null) return _customFirestore;
@@ -86,6 +125,100 @@ class GroupService {
         },
       ),
     );
+  }
+
+  StreamController<List<GroupActivity>> _getInMemoryActivityController(
+    String groupId,
+  ) {
+    return _inMemoryActivityControllers.putIfAbsent(
+      groupId,
+      () => StreamController<List<GroupActivity>>.broadcast(
+        onListen: () {
+          final list = _inMemoryActivities[groupId] ?? const [];
+          _inMemoryActivityControllers[groupId]?.add(List.unmodifiable(list));
+        },
+      ),
+    );
+  }
+
+  void _recordInMemoryActivity(GroupActivity activity) {
+    final list = _inMemoryActivities.putIfAbsent(activity.groupId, () => []);
+    list.insert(0, activity);
+    list.sort(GroupActivity.compareNewestFirst);
+    _getInMemoryActivityController(activity.groupId)
+        .add(List.unmodifiable(list));
+  }
+
+  Group? getInitialGroup(String groupId) {
+    if (_firestore == null) {
+      return _findInMemoryGroup(groupId);
+    }
+    return null;
+  }
+
+  Stream<Group?> streamGroup(String groupId) {
+    if (groupId.trim().isEmpty) return Stream.value(null);
+    final firestore = _firestore;
+    if (firestore != null) {
+      return firestore.collection('groups').doc(groupId).snapshots().map((doc) {
+        if (!doc.exists || doc.data() == null) return null;
+        return Group.fromMap(doc.id, doc.data()!);
+      });
+    }
+    return _getInMemoryController().stream.map((groups) {
+      for (final g in groups) {
+        if (g.id == groupId) return g;
+      }
+      return null;
+    });
+  }
+
+  /// Stores or refreshes the signed-in member's display name on the group so
+  /// other members see readable profile names instead of generic fallbacks.
+  Future<void> syncMemberProfileName({
+    required String groupId,
+    required String userId,
+    required String? displayName,
+  }) async {
+    if (groupId.trim().isEmpty ||
+        userId.trim().isEmpty ||
+        userId == 'guest_user') {
+      return;
+    }
+    final cleanName = _cleanProfileName(displayName, userId);
+    if (cleanName == null) return;
+
+    final firestore = _firestore;
+    if (firestore != null) {
+      try {
+        await firestore.collection('groups').doc(groupId).update({
+          'memberNames.$userId': cleanName,
+        });
+      } catch (e) {
+        debugPrint('GroupService: Could not sync member profile name: $e');
+      }
+      return;
+    }
+
+    final idx = _inMemoryGroups.indexWhere((g) => g.id == groupId);
+    if (idx == -1) return;
+    final existing = _inMemoryGroups[idx];
+    if (!existing.memberIds.contains(userId)) return;
+    if (existing.memberNames[userId] == cleanName) return;
+
+    final updatedNames = Map<String, String>.from(existing.memberNames)
+      ..[userId] = cleanName;
+    _inMemoryGroups[idx] = Group(
+      id: existing.id,
+      name: existing.name,
+      kind: existing.kind,
+      memberCount: existing.memberCount,
+      creatorId: existing.creatorId,
+      memberIds: existing.memberIds,
+      memberNames: updatedNames,
+      createdAt: existing.createdAt,
+    );
+    _getInMemoryController().add(List.unmodifiable(_inMemoryGroups));
   }
 
   List<Group>? getInitialGroups(String userId) {
@@ -143,9 +276,14 @@ class GroupService {
     required String name,
     required GroupKind kind,
     required String creatorId,
+    String? creatorName,
   }) async {
     final firestore = _firestore;
     final now = DateTime.now();
+    final cleanCreatorName = _cleanProfileName(creatorName, creatorId);
+    final memberNames = cleanCreatorName != null
+        ? <String, String>{creatorId: cleanCreatorName}
+        : const <String, String>{};
 
     if (firestore != null) {
       try {
@@ -155,6 +293,7 @@ class GroupService {
           'kind': kind.name,
           'creatorId': creatorId,
           'memberIds': [creatorId],
+          if (memberNames.isNotEmpty) 'memberNames': memberNames,
           'createdAt': FieldValue.serverTimestamp(),
         });
 
@@ -168,6 +307,7 @@ class GroupService {
           memberCount: 1,
           creatorId: creatorId,
           memberIds: [creatorId],
+          memberNames: memberNames,
           createdAt: now,
         );
       } catch (e) {
@@ -178,12 +318,13 @@ class GroupService {
 
     // In-memory creation
     final group = Group(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      id: _nextInMemoryId(),
       name: name,
       kind: kind,
       memberCount: 1,
       creatorId: creatorId,
       memberIds: [creatorId],
+      memberNames: memberNames,
       createdAt: now,
     );
     _inMemoryGroups.insert(0, group);
@@ -226,21 +367,47 @@ class GroupService {
     return token;
   }
 
-  Future<void> joinGroupWithToken(String token, String userId) async {
+  Future<void> joinGroupWithToken(
+    String token,
+    String userId, {
+    String? userName,
+  }) async {
     if (token.trim().isEmpty) throw Exception('Invalid invitation');
     if (userId.trim().isEmpty) throw Exception('User must be signed in');
 
+    final cleanUserName = _cleanProfileName(userName, userId);
     final firestore = _firestore;
     if (firestore != null) {
       final invDoc = await firestore.collection('invitations').doc(token).get();
       if (!invDoc.exists) throw Exception('Invalid invitation');
       final groupId = invDoc.data()?['groupId'] as String?;
       if (groupId == null) throw Exception('Malformed invitation');
+
       final groupRef = firestore.collection('groups').doc(groupId);
-      await groupRef.update({
+      final activityRef = groupRef.collection('activities').doc(
+            GroupActivity.documentId(GroupActivityType.memberJoined, token),
+          );
+
+      final groupUpdate = <String, dynamic>{
         'memberIds': FieldValue.arrayUnion([userId]),
         'inviteToken': token,
+      };
+      if (cleanUserName != null) {
+        groupUpdate['memberNames.$userId'] = cleanUserName;
+      }
+
+      final batch = firestore.batch();
+      batch.update(groupRef, groupUpdate);
+      batch.set(activityRef, {
+        'groupId': groupId,
+        'type': GroupActivityType.memberJoined.storageValue,
+        'actorId': userId,
+        'actorName': ?cleanUserName,
+        'recordId': token,
+        'createdAt': FieldValue.serverTimestamp(),
       });
+      await batch.commit();
+
       // Delete invitation after use
       try {
         await firestore.collection('invitations').doc(token).delete();
@@ -257,6 +424,10 @@ class GroupService {
       if (group.memberIds.contains(userId)) {
         throw Exception('User is already a member of this group');
       }
+      final updatedNames = Map<String, String>.from(group.memberNames);
+      if (cleanUserName != null) {
+        updatedNames[userId] = cleanUserName;
+      }
       final updated = Group(
         id: group.id,
         name: group.name,
@@ -264,10 +435,22 @@ class GroupService {
         memberCount: group.memberCount + 1,
         creatorId: group.creatorId,
         memberIds: [...group.memberIds, userId],
+        memberNames: updatedNames,
         createdAt: group.createdAt,
       );
       _inMemoryGroups[idx] = updated;
       _getInMemoryController().add(List.unmodifiable(_inMemoryGroups));
+      _recordInMemoryActivity(
+        GroupActivity(
+          id: GroupActivity.documentId(GroupActivityType.memberJoined, token),
+          groupId: groupId,
+          type: GroupActivityType.memberJoined,
+          actorId: userId,
+          actorName: cleanUserName,
+          recordId: token,
+          createdAt: DateTime.now(),
+        ),
+      );
       _inMemoryInvitations.remove(token);
     }
   }
@@ -346,6 +529,7 @@ class GroupService {
     required double amount,
     String? note,
     required String creatorId,
+    String? actorName,
   }) async {
     if (amount <= 0) {
       throw Exception('Amount must be positive');
@@ -360,13 +544,15 @@ class GroupService {
     final firestore = _firestore;
     final now = DateTime.now();
     final cleanNote = (note != null && note.trim().isNotEmpty) ? note.trim() : null;
+    final cleanActorName = _cleanProfileName(actorName, creatorId);
+    final targetUserId = creatorId == debtorId ? creditorId : debtorId;
 
     if (firestore != null) {
-      final docRef = firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('debts')
-          .doc();
+      final groupRef = firestore.collection('groups').doc(groupId);
+      final docRef = groupRef.collection('debts').doc();
+      final activityRef = groupRef.collection('activities').doc(
+            GroupActivity.documentId(GroupActivityType.debtAdded, docRef.id),
+          );
 
       final data = {
         'groupId': groupId,
@@ -379,7 +565,22 @@ class GroupService {
         'status': 'open',
       };
 
-      await docRef.set(data);
+      final batch = firestore.batch();
+      batch.set(docRef, data);
+      batch.set(activityRef, {
+        'groupId': groupId,
+        'type': GroupActivityType.debtAdded.storageValue,
+        'actorId': creatorId,
+        'actorName': ?cleanActorName,
+        'recordId': docRef.id,
+        'targetUserId': targetUserId,
+        'debtorId': debtorId,
+        'creditorId': creditorId,
+        'amount': amount,
+        'note': ?cleanNote,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
 
       return Debt(
         id: docRef.id,
@@ -394,9 +595,13 @@ class GroupService {
       );
     }
 
+    _assertInMemoryMemberIfGroupExists(groupId, creatorId, role: 'Creator');
+    _assertInMemoryMemberIfGroupExists(groupId, debtorId, role: 'Debtor');
+    _assertInMemoryMemberIfGroupExists(groupId, creditorId, role: 'Creditor');
+
     // In-memory fallback
     final debt = Debt(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      id: _nextInMemoryId(),
       groupId: groupId,
       debtorId: debtorId,
       creditorId: creditorId,
@@ -410,6 +615,22 @@ class GroupService {
     final list = _inMemoryDebts.putIfAbsent(groupId, () => []);
     list.insert(0, debt);
     _getInMemoryDebtController(groupId).add(List.unmodifiable(list));
+    _recordInMemoryActivity(
+      GroupActivity(
+        id: GroupActivity.documentId(GroupActivityType.debtAdded, debt.id),
+        groupId: groupId,
+        type: GroupActivityType.debtAdded,
+        actorId: creatorId,
+        actorName: cleanActorName,
+        recordId: debt.id,
+        targetUserId: targetUserId,
+        debtorId: debtorId,
+        creditorId: creditorId,
+        amount: amount,
+        note: cleanNote,
+        createdAt: now,
+      ),
+    );
 
     return debt;
   }
@@ -460,6 +681,7 @@ class GroupService {
     required String recipientId,
     required double amount,
     String? note,
+    String? actorName,
   }) async {
     if (amount <= 0) {
       throw Exception('Payment amount must be positive');
@@ -477,15 +699,20 @@ class GroupService {
     final now = DateTime.now();
     final cleanNote =
         (note != null && note.trim().isNotEmpty) ? note.trim() : null;
+    final cleanActorName = _cleanProfileName(actorName, payerId);
 
     if (firestore != null) {
-      final docRef = firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('payments')
-          .doc();
+      final groupRef = firestore.collection('groups').doc(groupId);
+      final docRef = groupRef.collection('payments').doc();
+      final activityRef = groupRef.collection('activities').doc(
+            GroupActivity.documentId(
+              GroupActivityType.paymentRequested,
+              docRef.id,
+            ),
+          );
 
-      await docRef.set({
+      final batch = firestore.batch();
+      batch.set(docRef, {
         'groupId': groupId,
         'payerId': payerId,
         'recipientId': recipientId,
@@ -495,6 +722,20 @@ class GroupService {
         'createdAt': FieldValue.serverTimestamp(),
         'note': ?cleanNote,
       });
+      batch.set(activityRef, {
+        'groupId': groupId,
+        'type': GroupActivityType.paymentRequested.storageValue,
+        'actorId': payerId,
+        'actorName': ?cleanActorName,
+        'recordId': docRef.id,
+        'targetUserId': recipientId,
+        'payerId': payerId,
+        'recipientId': recipientId,
+        'amount': amount,
+        'note': ?cleanNote,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
 
       return Payment(
         id: docRef.id,
@@ -509,8 +750,11 @@ class GroupService {
       );
     }
 
+    _assertInMemoryMemberIfGroupExists(groupId, payerId, role: 'Payer');
+    _assertInMemoryMemberIfGroupExists(groupId, recipientId, role: 'Recipient');
+
     final payment = Payment(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      id: _nextInMemoryId(),
       groupId: groupId,
       payerId: payerId,
       recipientId: recipientId,
@@ -524,6 +768,25 @@ class GroupService {
     final list = _inMemoryPayments.putIfAbsent(groupId, () => []);
     list.insert(0, payment);
     _getInMemoryPaymentController(groupId).add(List.unmodifiable(list));
+    _recordInMemoryActivity(
+      GroupActivity(
+        id: GroupActivity.documentId(
+          GroupActivityType.paymentRequested,
+          payment.id,
+        ),
+        groupId: groupId,
+        type: GroupActivityType.paymentRequested,
+        actorId: payerId,
+        actorName: cleanActorName,
+        recordId: payment.id,
+        targetUserId: recipientId,
+        payerId: payerId,
+        recipientId: recipientId,
+        amount: amount,
+        note: cleanNote,
+        createdAt: now,
+      ),
+    );
     return payment;
   }
 
@@ -531,6 +794,7 @@ class GroupService {
     required String groupId,
     required String paymentId,
     required String userId,
+    String? actorName,
   }) async {
     if (groupId.trim().isEmpty ||
         paymentId.trim().isEmpty ||
@@ -538,17 +802,53 @@ class GroupService {
       throw Exception('Group ID, payment ID, and user ID are required');
     }
 
+    final cleanActorName = _cleanProfileName(actorName, userId);
     final firestore = _firestore;
     if (firestore != null) {
-      await firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('payments')
-          .doc(paymentId)
-          .update({
-        'status': 'confirmed',
-        'confirmedBy': userId,
-        'confirmedAt': FieldValue.serverTimestamp(),
+      final groupRef = firestore.collection('groups').doc(groupId);
+      final paymentRef = groupRef.collection('payments').doc(paymentId);
+      final activityRef = groupRef.collection('activities').doc(
+            GroupActivity.documentId(
+              GroupActivityType.paymentConfirmed,
+              paymentId,
+            ),
+          );
+
+      await firestore.runTransaction((transaction) async {
+        final paymentSnap = await transaction.get(paymentRef);
+        if (!paymentSnap.exists || paymentSnap.data() == null) {
+          throw Exception('Payment not found');
+        }
+        final existing = Payment.fromMap(paymentSnap.id, paymentSnap.data()!);
+        if (!existing.isPending) {
+          throw Exception('Only pending payments can be confirmed');
+        }
+        if (existing.recipientId != userId) {
+          throw Exception('Only the named recipient can confirm this payment');
+        }
+        final cleanNote =
+            (existing.note != null && existing.note!.trim().isNotEmpty)
+                ? existing.note!.trim()
+                : null;
+
+        transaction.update(paymentRef, {
+          'status': 'confirmed',
+          'confirmedBy': userId,
+          'confirmedAt': FieldValue.serverTimestamp(),
+        });
+        transaction.set(activityRef, {
+          'groupId': groupId,
+          'type': GroupActivityType.paymentConfirmed.storageValue,
+          'actorId': userId,
+          'actorName': ?cleanActorName,
+          'recordId': paymentId,
+          'targetUserId': existing.payerId,
+          'payerId': existing.payerId,
+          'recipientId': existing.recipientId,
+          'amount': existing.amount,
+          'note': ?cleanNote,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
       });
       return;
     }
@@ -565,7 +865,9 @@ class GroupService {
     if (existing.recipientId != userId) {
       throw Exception('Only the named recipient can confirm this payment');
     }
+    _assertInMemoryMemberIfGroupExists(groupId, userId, role: 'Recipient');
 
+    final confirmedAt = DateTime.now();
     list[idx] = Payment(
       id: existing.id,
       groupId: existing.groupId,
@@ -576,16 +878,36 @@ class GroupService {
       createdBy: existing.createdBy,
       createdAt: existing.createdAt,
       confirmedBy: userId,
-      confirmedAt: DateTime.now(),
+      confirmedAt: confirmedAt,
       note: existing.note,
     );
     _getInMemoryPaymentController(groupId).add(List.unmodifiable(list));
+    _recordInMemoryActivity(
+      GroupActivity(
+        id: GroupActivity.documentId(
+          GroupActivityType.paymentConfirmed,
+          existing.id,
+        ),
+        groupId: groupId,
+        type: GroupActivityType.paymentConfirmed,
+        actorId: userId,
+        actorName: cleanActorName,
+        recordId: existing.id,
+        targetUserId: existing.payerId,
+        payerId: existing.payerId,
+        recipientId: existing.recipientId,
+        amount: existing.amount,
+        note: existing.note,
+        createdAt: confirmedAt,
+      ),
+    );
   }
 
   Future<void> cancelPayment({
     required String groupId,
     required String paymentId,
     required String userId,
+    String? actorName,
   }) async {
     if (groupId.trim().isEmpty ||
         paymentId.trim().isEmpty ||
@@ -593,17 +915,53 @@ class GroupService {
       throw Exception('Group ID, payment ID, and user ID are required');
     }
 
+    final cleanActorName = _cleanProfileName(actorName, userId);
     final firestore = _firestore;
     if (firestore != null) {
-      await firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('payments')
-          .doc(paymentId)
-          .update({
-        'status': 'cancelled',
-        'cancelledBy': userId,
-        'cancelledAt': FieldValue.serverTimestamp(),
+      final groupRef = firestore.collection('groups').doc(groupId);
+      final paymentRef = groupRef.collection('payments').doc(paymentId);
+      final activityRef = groupRef.collection('activities').doc(
+            GroupActivity.documentId(
+              GroupActivityType.paymentCancelled,
+              paymentId,
+            ),
+          );
+
+      await firestore.runTransaction((transaction) async {
+        final paymentSnap = await transaction.get(paymentRef);
+        if (!paymentSnap.exists || paymentSnap.data() == null) {
+          throw Exception('Payment not found');
+        }
+        final existing = Payment.fromMap(paymentSnap.id, paymentSnap.data()!);
+        if (!existing.isPending) {
+          throw Exception('Only pending payments can be cancelled');
+        }
+        if (existing.payerId != userId) {
+          throw Exception('Only the named payer can cancel this payment');
+        }
+        final cleanNote =
+            (existing.note != null && existing.note!.trim().isNotEmpty)
+                ? existing.note!.trim()
+                : null;
+
+        transaction.update(paymentRef, {
+          'status': 'cancelled',
+          'cancelledBy': userId,
+          'cancelledAt': FieldValue.serverTimestamp(),
+        });
+        transaction.set(activityRef, {
+          'groupId': groupId,
+          'type': GroupActivityType.paymentCancelled.storageValue,
+          'actorId': userId,
+          'actorName': ?cleanActorName,
+          'recordId': paymentId,
+          'targetUserId': existing.recipientId,
+          'payerId': existing.payerId,
+          'recipientId': existing.recipientId,
+          'amount': existing.amount,
+          'note': ?cleanNote,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
       });
       return;
     }
@@ -620,7 +978,9 @@ class GroupService {
     if (existing.payerId != userId) {
       throw Exception('Only the named payer can cancel this payment');
     }
+    _assertInMemoryMemberIfGroupExists(groupId, userId, role: 'Payer');
 
+    final cancelledAt = DateTime.now();
     list[idx] = Payment(
       id: existing.id,
       groupId: existing.groupId,
@@ -631,10 +991,29 @@ class GroupService {
       createdBy: existing.createdBy,
       createdAt: existing.createdAt,
       cancelledBy: userId,
-      cancelledAt: DateTime.now(),
+      cancelledAt: cancelledAt,
       note: existing.note,
     );
     _getInMemoryPaymentController(groupId).add(List.unmodifiable(list));
+    _recordInMemoryActivity(
+      GroupActivity(
+        id: GroupActivity.documentId(
+          GroupActivityType.paymentCancelled,
+          existing.id,
+        ),
+        groupId: groupId,
+        type: GroupActivityType.paymentCancelled,
+        actorId: userId,
+        actorName: cleanActorName,
+        recordId: existing.id,
+        targetUserId: existing.recipientId,
+        payerId: existing.payerId,
+        recipientId: existing.recipientId,
+        amount: existing.amount,
+        note: existing.note,
+        createdAt: cancelledAt,
+      ),
+    );
   }
 
   // Simple token generator - 12 alphanumeric characters
@@ -657,6 +1036,9 @@ class GroupService {
       c.close();
     }
     for (final c in _inMemoryExpenseControllers.values) {
+      c.close();
+    }
+    for (final c in _inMemoryActivityControllers.values) {
       c.close();
     }
   }
@@ -861,6 +1243,7 @@ class GroupService {
     required List<String> participantIds,
     String? note,
     required String creatorId,
+    String? actorName,
   }) async {
     final cleanTitle = title.trim();
     if (cleanTitle.isEmpty) {
@@ -889,17 +1272,22 @@ class GroupService {
     );
     final cleanNote =
         (note != null && note.trim().isNotEmpty) ? note.trim() : null;
+    final cleanActorName = _cleanProfileName(actorName, creatorId);
     final firestore = _firestore;
     final now = DateTime.now();
 
     if (firestore != null) {
-      final docRef = firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('expenses')
-          .doc();
+      final groupRef = firestore.collection('groups').doc(groupId);
+      final docRef = groupRef.collection('expenses').doc();
+      final activityRef = groupRef.collection('activities').doc(
+            GroupActivity.documentId(
+              GroupActivityType.expenseAdded,
+              docRef.id,
+            ),
+          );
 
-      await docRef.set({
+      final batch = firestore.batch();
+      batch.set(docRef, {
         'groupId': groupId,
         'title': cleanTitle,
         'amount': amount,
@@ -910,6 +1298,20 @@ class GroupService {
         'note': ?cleanNote,
         'createdAt': FieldValue.serverTimestamp(),
       });
+      batch.set(activityRef, {
+        'groupId': groupId,
+        'type': GroupActivityType.expenseAdded.storageValue,
+        'actorId': creatorId,
+        'actorName': ?cleanActorName,
+        'recordId': docRef.id,
+        'paidById': paidById,
+        'amount': amount,
+        'title': cleanTitle,
+        'participantCount': cleanParticipants.length,
+        'note': ?cleanNote,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
 
       return TripExpense(
         id: docRef.id,
@@ -925,8 +1327,24 @@ class GroupService {
       );
     }
 
+    final inMemoryGroup = _findInMemoryGroup(groupId);
+    if (inMemoryGroup != null) {
+      if (inMemoryGroup.kind != GroupKind.trip) {
+        throw Exception('Trip expenses can only be added to Trip groups');
+      }
+      _assertInMemoryMemberIfGroupExists(groupId, creatorId, role: 'Creator');
+      _assertInMemoryMemberIfGroupExists(groupId, paidById, role: 'Payer');
+      for (final participantId in cleanParticipants) {
+        _assertInMemoryMemberIfGroupExists(
+          groupId,
+          participantId,
+          role: 'Participant',
+        );
+      }
+    }
+
     final expense = TripExpense(
-      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      id: _nextInMemoryId(),
       groupId: groupId,
       title: cleanTitle,
       amount: amount,
@@ -941,6 +1359,151 @@ class GroupService {
     final list = _inMemoryExpenses.putIfAbsent(groupId, () => []);
     list.insert(0, expense);
     _getInMemoryExpenseController(groupId).add(List.unmodifiable(list));
+    _recordInMemoryActivity(
+      GroupActivity(
+        id: GroupActivity.documentId(
+          GroupActivityType.expenseAdded,
+          expense.id,
+        ),
+        groupId: groupId,
+        type: GroupActivityType.expenseAdded,
+        actorId: creatorId,
+        actorName: cleanActorName,
+        recordId: expense.id,
+        paidById: paidById,
+        amount: amount,
+        title: cleanTitle,
+        participantCount: cleanParticipants.length,
+        note: cleanNote,
+        createdAt: now,
+      ),
+    );
     return expense;
+  }
+
+  // ---------------------------------------------------------------
+  //  Group Activity History
+  // ---------------------------------------------------------------
+
+  List<GroupActivity>? getInitialActivities(
+    String groupId, {
+    String? userId,
+  }) {
+    if (_firestore == null) {
+      if (userId != null && userId.isNotEmpty && userId != 'guest_user') {
+        final group = _findInMemoryGroup(groupId);
+        if (group != null && !group.memberIds.contains(userId)) {
+          return null;
+        }
+      }
+      return List.unmodifiable(_inMemoryActivities[groupId] ?? const []);
+    }
+    return null;
+  }
+
+  Stream<List<GroupActivity>> streamActivities(
+    String groupId, {
+    String? userId,
+  }) {
+    final firestore = _firestore;
+    if (firestore != null) {
+      if (groupId.isEmpty) return Stream.value(const []);
+      return firestore
+          .collection('groups')
+          .doc(groupId)
+          .collection('activities')
+          .snapshots()
+          .map((snapshot) {
+            final activities = <GroupActivity>[];
+            for (final doc in snapshot.docs) {
+              final item = GroupActivity.fromMap(
+                doc.id,
+                doc.data(),
+                pendingTimestampFallback:
+                    doc.metadata.hasPendingWrites ? DateTime.now() : null,
+              );
+              if (item != null) {
+                activities.add(item);
+              }
+            }
+            activities.sort(GroupActivity.compareNewestFirst);
+            return activities;
+          });
+    }
+
+    if (userId != null && userId.isNotEmpty && userId != 'guest_user') {
+      final group = _findInMemoryGroup(groupId);
+      if (group != null && !group.memberIds.contains(userId)) {
+        return Stream.error(
+          Exception(
+            'Permission denied: Only group members can view group activity',
+          ),
+        );
+      }
+    }
+
+    return _getInMemoryActivityController(groupId).stream;
+  }
+
+  Future<List<GroupActivity>> fetchActivitiesOnce(
+    String groupId, {
+    String? userId,
+  }) async {
+    if (groupId.trim().isEmpty) return const [];
+    final firestore = _firestore;
+    if (firestore != null) {
+      final snapshot = await firestore
+          .collection('groups')
+          .doc(groupId)
+          .collection('activities')
+          .get();
+      final activities = <GroupActivity>[];
+      for (final doc in snapshot.docs) {
+        final item = GroupActivity.fromMap(doc.id, doc.data());
+        if (item != null) {
+          activities.add(item);
+        }
+      }
+      activities.sort(GroupActivity.compareNewestFirst);
+      return activities;
+    }
+
+    if (userId != null && userId.isNotEmpty && userId != 'guest_user') {
+      final group = _findInMemoryGroup(groupId);
+      if (group != null && !group.memberIds.contains(userId)) {
+        throw Exception(
+          'Permission denied: Only group members can view group activity',
+        );
+      }
+    }
+
+    return List.unmodifiable(_inMemoryActivities[groupId] ?? const []);
+  }
+
+  /// Seeds pre-existing debts, expenses, or payments in in-memory mode without
+  /// activity log entries, simulating legacy records created before activity
+  /// history existed.
+  @visibleForTesting
+  void seedLegacyRecordsForTest({
+    required String groupId,
+    List<Debt> debts = const [],
+    List<TripExpense> expenses = const [],
+    List<Payment> payments = const [],
+  }) {
+    if (debts.isNotEmpty) {
+      final list = _inMemoryDebts.putIfAbsent(groupId, () => []);
+      list.addAll(debts);
+      _getInMemoryDebtController(groupId).add(List.unmodifiable(list));
+    }
+    if (expenses.isNotEmpty) {
+      final list = _inMemoryExpenses.putIfAbsent(groupId, () => []);
+      list.addAll(expenses);
+      _getInMemoryExpenseController(groupId).add(List.unmodifiable(list));
+    }
+    if (payments.isNotEmpty) {
+      final list = _inMemoryPayments.putIfAbsent(groupId, () => []);
+      list.addAll(payments);
+      _getInMemoryPaymentController(groupId).add(List.unmodifiable(list));
+    }
   }
 }

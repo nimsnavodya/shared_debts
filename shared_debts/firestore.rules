@@ -16,34 +16,67 @@ service cloud.firestore {
 
       // 2. Create – the caller must be authenticated, be the creator, be the only
       //    initial member, and provide a non‑empty name. The member list must contain
-      //    exactly the creator's UID.
+      //    exactly the creator's UID. Optional memberNames may only store the creator's name.
       allow create: if isSignedIn()
                      && request.resource.data.creatorId == request.auth.uid
                      && request.resource.data.memberIds is list
                      && request.resource.data.memberIds == [request.auth.uid]
                      && request.resource.data.name is string
-                     && request.resource.data.name.size() > 0;
+                     && request.resource.data.name.size() > 0
+                     && (
+                       !('memberNames' in request.resource.data)
+                       || (
+                         request.resource.data.memberNames is map
+                         && request.resource.data.memberNames.keys().hasOnly([request.auth.uid])
+                         && request.resource.data.memberNames[request.auth.uid] is string
+                         && request.resource.data.memberNames[request.auth.uid].size() > 0
+                         && request.resource.data.memberNames[request.auth.uid].size() <= 80
+                       )
+                     );
 
-      // 3. Update – allow a signed-in user to join the group using a valid invitation token:
-      //    - User must be signed in.
-      //    - Only memberIds and inviteToken can be updated.
-      //    - Existing members, creatorId, and name are preserved.
-      //    - The caller can only add their own UID to memberIds.
-      //    - The token must exist in the invitations collection and point to this group.
+      // 3. Update – allow:
+      //    (a) A signed-in user to join the group using a valid invitation token
+      //        (optionally saving their own display name in memberNames), OR
+      //    (b) An existing group member to update only their own display name in memberNames.
       allow update: if isSignedIn()
-                     && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'inviteToken'])
-                     && request.resource.data.creatorId == resource.data.creatorId
-                     && request.resource.data.name == resource.data.name
-                     && request.resource.data.memberIds is list
-                     && resource.data.memberIds is list
-                     && request.resource.data.memberIds.hasAll(resource.data.memberIds)
-                     && request.auth.uid in request.resource.data.memberIds
-                     && !(request.auth.uid in resource.data.memberIds)
-                     && request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1
-                     && 'inviteToken' in request.resource.data
-                     && request.resource.data.inviteToken is string
-                     && exists(/databases/$(database)/documents/invitations/$(request.resource.data.inviteToken))
-                     && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteToken)).data.groupId == groupId;
+                     && (
+                       (
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'inviteToken', 'memberNames'])
+                         && request.resource.data.creatorId == resource.data.creatorId
+                         && request.resource.data.name == resource.data.name
+                         && request.resource.data.memberIds is list
+                         && resource.data.memberIds is list
+                         && request.resource.data.memberIds.hasAll(resource.data.memberIds)
+                         && request.auth.uid in request.resource.data.memberIds
+                         && !(request.auth.uid in resource.data.memberIds)
+                         && request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1
+                         && 'inviteToken' in request.resource.data
+                         && request.resource.data.inviteToken is string
+                         && exists(/databases/$(database)/documents/invitations/$(request.resource.data.inviteToken))
+                         && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteToken)).data.groupId == groupId
+                         && (
+                           !('memberNames' in request.resource.data.diff(resource.data).affectedKeys())
+                           || (
+                             request.resource.data.memberNames is map
+                             && request.resource.data.memberNames.diff(resource.data.get('memberNames', {})).affectedKeys().hasOnly([request.auth.uid])
+                             && request.auth.uid in request.resource.data.memberNames
+                             && request.resource.data.memberNames[request.auth.uid] is string
+                             && request.resource.data.memberNames[request.auth.uid].size() > 0
+                             && request.resource.data.memberNames[request.auth.uid].size() <= 80
+                           )
+                         )
+                       )
+                       || (
+                         request.auth.uid in resource.data.memberIds
+                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberNames'])
+                         && request.resource.data.memberNames is map
+                         && request.resource.data.memberNames.diff(resource.data.get('memberNames', {})).affectedKeys().hasOnly([request.auth.uid])
+                         && request.auth.uid in request.resource.data.memberNames
+                         && request.resource.data.memberNames[request.auth.uid] is string
+                         && request.resource.data.memberNames[request.auth.uid].size() > 0
+                         && request.resource.data.memberNames[request.auth.uid].size() <= 80
+                       )
+                     );
 
       // 4. Delete – not allowed yet (features not implemented)
       allow delete: if false;
@@ -229,6 +262,187 @@ service cloud.firestore {
                          );
 
         // Prevent changing or deleting expenses for now
+        allow update, delete: if false;
+      }
+
+      // ---------------------------------------------------------------------
+      // Activities subcollection (immutable group activity history)
+      // ---------------------------------------------------------------------
+      match /activities/{activityId} {
+        function groupExists() {
+          return exists(/databases/$(database)/documents/groups/$(groupId));
+        }
+
+        function getGroup() {
+          return get(/databases/$(database)/documents/groups/$(groupId)).data;
+        }
+
+        function isGroupMember() {
+          return groupExists() && request.auth.uid in getGroup().memberIds;
+        }
+
+        function validOptionalActorName(d) {
+          return !('actorName' in d)
+            || (d.actorName is string && d.actorName.size() > 0 && d.actorName.size() <= 80);
+        }
+
+        function validOptionalNote(d, source) {
+          return (!('note' in d) && !('note' in source))
+            || ('note' in d && 'note' in source && d.note == source.note);
+        }
+
+        function validDebtFields(d, debt) {
+          return debt.creatorId == request.auth.uid
+            && d.debtorId == debt.debtorId
+            && d.creditorId == debt.creditorId
+            && d.targetUserId == (request.auth.uid == debt.debtorId ? debt.creditorId : debt.debtorId)
+            && d.amount == debt.amount
+            && validOptionalNote(d, debt);
+        }
+
+        function validDebtAddedActivity(d) {
+          let debtPath = /databases/$(database)/documents/groups/$(groupId)/debts/$(d.recordId);
+          return isGroupMember()
+            && activityId == 'debt_added_' + d.recordId
+            && d.keys().hasOnly([
+                 'groupId', 'type', 'actorId', 'actorName', 'recordId',
+                 'targetUserId', 'debtorId', 'creditorId', 'amount', 'note', 'createdAt'
+               ])
+            && !exists(debtPath)
+            && existsAfter(debtPath)
+            && validDebtFields(d, getAfter(debtPath).data);
+        }
+
+        function validExpenseFields(d, expense) {
+          return expense.creatorId == request.auth.uid
+            && d.paidById == expense.paidById
+            && d.amount == expense.amount
+            && d.title == expense.title
+            && d.participantCount == expense.participantIds.size()
+            && validOptionalNote(d, expense);
+        }
+
+        function validExpenseAddedActivity(d) {
+          let expensePath = /databases/$(database)/documents/groups/$(groupId)/expenses/$(d.recordId);
+          return isGroupMember()
+            && getGroup().kind == 'trip'
+            && activityId == 'expense_added_' + d.recordId
+            && d.keys().hasOnly([
+                 'groupId', 'type', 'actorId', 'actorName', 'recordId',
+                 'paidById', 'amount', 'title', 'participantCount', 'note', 'createdAt'
+               ])
+            && !exists(expensePath)
+            && existsAfter(expensePath)
+            && validExpenseFields(d, getAfter(expensePath).data);
+        }
+
+        function validPaymentRequestedFields(d, payment) {
+          return payment.status == 'pending'
+            && payment.payerId == request.auth.uid
+            && payment.createdBy == request.auth.uid
+            && d.payerId == payment.payerId
+            && d.recipientId == payment.recipientId
+            && d.targetUserId == payment.recipientId
+            && d.amount == payment.amount
+            && validOptionalNote(d, payment);
+        }
+
+        function validPaymentRequestedActivity(d) {
+          let paymentPath = /databases/$(database)/documents/groups/$(groupId)/payments/$(d.recordId);
+          return isGroupMember()
+            && activityId == 'payment_requested_' + d.recordId
+            && d.keys().hasOnly([
+                 'groupId', 'type', 'actorId', 'actorName', 'recordId',
+                 'targetUserId', 'payerId', 'recipientId', 'amount', 'note', 'createdAt'
+               ])
+            && !exists(paymentPath)
+            && existsAfter(paymentPath)
+            && validPaymentRequestedFields(d, getAfter(paymentPath).data);
+        }
+
+        function validPaymentConfirmedFields(d, beforePayment, afterPayment) {
+          return beforePayment.status == 'pending'
+            && afterPayment.status == 'confirmed'
+            && afterPayment.confirmedBy == request.auth.uid
+            && d.payerId == beforePayment.payerId
+            && d.recipientId == beforePayment.recipientId
+            && d.targetUserId == beforePayment.payerId
+            && d.amount == beforePayment.amount
+            && validOptionalNote(d, beforePayment);
+        }
+
+        function validPaymentConfirmedActivity(d) {
+          let paymentPath = /databases/$(database)/documents/groups/$(groupId)/payments/$(d.recordId);
+          return isGroupMember()
+            && activityId == 'payment_confirmed_' + d.recordId
+            && d.keys().hasOnly([
+                 'groupId', 'type', 'actorId', 'actorName', 'recordId',
+                 'targetUserId', 'payerId', 'recipientId', 'amount', 'note', 'createdAt'
+               ])
+            && exists(paymentPath)
+            && validPaymentConfirmedFields(d, get(paymentPath).data, getAfter(paymentPath).data);
+        }
+
+        function validPaymentCancelledFields(d, beforePayment, afterPayment) {
+          return beforePayment.status == 'pending'
+            && afterPayment.status == 'cancelled'
+            && afterPayment.cancelledBy == request.auth.uid
+            && d.payerId == beforePayment.payerId
+            && d.recipientId == beforePayment.recipientId
+            && d.targetUserId == beforePayment.recipientId
+            && d.amount == beforePayment.amount
+            && validOptionalNote(d, beforePayment);
+        }
+
+        function validPaymentCancelledActivity(d) {
+          let paymentPath = /databases/$(database)/documents/groups/$(groupId)/payments/$(d.recordId);
+          return isGroupMember()
+            && activityId == 'payment_cancelled_' + d.recordId
+            && d.keys().hasOnly([
+                 'groupId', 'type', 'actorId', 'actorName', 'recordId',
+                 'targetUserId', 'payerId', 'recipientId', 'amount', 'note', 'createdAt'
+               ])
+            && exists(paymentPath)
+            && validPaymentCancelledFields(d, get(paymentPath).data, getAfter(paymentPath).data);
+        }
+
+        function validMemberJoinedFields(d, afterGroup) {
+          return request.auth.uid in afterGroup.memberIds
+            && afterGroup.inviteToken == d.recordId;
+        }
+
+        function validMemberJoinedActivity(d) {
+          let groupPath = /databases/$(database)/documents/groups/$(groupId);
+          return groupExists()
+            && activityId == 'member_joined_' + d.recordId
+            && d.keys().hasOnly([
+                 'groupId', 'type', 'actorId', 'actorName', 'recordId', 'createdAt'
+               ])
+            && !(request.auth.uid in getGroup().memberIds)
+            && validMemberJoinedFields(d, getAfter(groupPath).data);
+        }
+
+        // Only signed-in members of this group can read its activity history
+        allow read: if isSignedIn() && isGroupMember();
+
+        // Only valid, atomic group actions by members can create activity records
+        allow create: if isSignedIn()
+                      && request.resource.data.groupId == groupId
+                      && request.resource.data.actorId == request.auth.uid
+                      && request.resource.data.recordId is string
+                      && request.resource.data.recordId.size() > 0
+                      && request.resource.data.createdAt == request.time
+                      && validOptionalActorName(request.resource.data)
+                      && (
+                        (request.resource.data.type == 'debt_added' && validDebtAddedActivity(request.resource.data))
+                        || (request.resource.data.type == 'expense_added' && validExpenseAddedActivity(request.resource.data))
+                        || (request.resource.data.type == 'payment_requested' && validPaymentRequestedActivity(request.resource.data))
+                        || (request.resource.data.type == 'payment_confirmed' && validPaymentConfirmedActivity(request.resource.data))
+                        || (request.resource.data.type == 'payment_cancelled' && validPaymentCancelledActivity(request.resource.data))
+                        || (request.resource.data.type == 'member_joined' && validMemberJoinedActivity(request.resource.data))
+                      );
+
+        // Activity history is strictly immutable
         allow update, delete: if false;
       }
     }

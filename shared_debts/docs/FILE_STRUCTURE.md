@@ -11,10 +11,10 @@ This file explains where the app's code will go.
 
 ## Folders inside `lib`
 
-- `models/`: Describes app data, such as groups, members, debts, and expenses (`group.dart`).
-- `screens/`: Contains full app pages (`sign_in_screen.dart`, `groups_screen.dart`).
-- `services/`: Connects the app to external services (`auth_service.dart`).
-- `utils/`: Contains small shared helper functions.
+- `models/`: Describes app data, such as groups (`group.dart`), debts (`debt.dart`), payments (`payment.dart`), trip expenses (`trip_expense.dart`), reminder settings (`reminder_settings.dart`), and group activity history (`group_activity.dart`).
+- `screens/`: Contains full app pages (`sign_in_screen.dart`, `groups_screen.dart`, `group_details_screen.dart`, `group_activity_screen.dart`).
+- `services/`: Connects the app to external services (`auth_service.dart`, `group_service.dart`, `reminder_service.dart`).
+- `utils/`: Contains small shared helper functions (`formatters.dart` for amounts, readable member names, and timestamps).
 - `widgets/`: Contains small parts of the screen that can be reused.
 
 ## Documentation

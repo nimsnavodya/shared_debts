@@ -177,6 +177,7 @@ class _GroupsScreenState extends State<GroupsScreen>
         name: formResult.name,
         kind: formResult.kind,
         creatorId: effectiveUserId,
+        creatorName: _currentUser?.displayName,
       );
     } catch (e) {
       if (!mounted) return;
@@ -280,7 +281,11 @@ class _GroupsScreenState extends State<GroupsScreen>
     );
     if (token == null || token.isEmpty) return;
     try {
-      await _groupService.joinGroupWithToken(token, user.uid);
+      await _groupService.joinGroupWithToken(
+        token,
+        user.uid,
+        userName: user.displayName,
+      );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Successfully joined the group')),

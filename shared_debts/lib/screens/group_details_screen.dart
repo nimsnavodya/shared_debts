@@ -9,6 +9,8 @@ import '../models/trip_expense.dart';
 import '../services/auth_service.dart';
 import '../services/group_service.dart';
 import '../services/reminder_service.dart';
+import '../utils/formatters.dart';
+import 'group_activity_screen.dart';
 
 class GroupDetailsScreen extends StatefulWidget {
   const GroupDetailsScreen({
@@ -39,6 +41,23 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     _groupService = widget.groupService ?? GroupService();
     _authService = widget.authService ?? AuthService();
     _reminderService = widget.reminderService ?? ReminderService();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncCurrentUserProfileName();
+    });
+  }
+
+  Future<void> _syncCurrentUserProfileName() async {
+    final user = _currentUser;
+    final name = user?.displayName?.trim();
+    if (user == null || name == null || name.isEmpty) return;
+    if (!widget.group.memberIds.contains(user.uid)) return;
+    if (widget.group.memberNames[user.uid] == name) return;
+    await _groupService.syncMemberProfileName(
+      groupId: widget.group.id,
+      userId: user.uid,
+      displayName: name,
+    );
   }
 
   @override
@@ -57,34 +76,40 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
 
   User? get _currentUser => _authService.currentUser;
 
+  Group _activeGroup = const Group(
+    id: '',
+    name: '',
+    kind: GroupKind.shared,
+    memberCount: 0,
+  );
+
   String _formatMemberLabel(String memberId) {
-    if (memberId == _currentUser?.uid) {
-      final name = _currentUser?.displayName?.trim();
-      if (name != null && name.isNotEmpty) {
-        return '$name (You)';
-      }
-      return 'You';
-    }
-    if (memberId == widget.group.creatorId) {
-      return 'Creator';
-    }
-    final index = widget.group.memberIds.indexOf(memberId);
-    if (index != -1) {
-      return 'Member ${index + 1}';
-    }
-    final short = memberId.length > 6 ? memberId.substring(0, 6) : memberId;
-    return 'Member $short';
+    final group = _activeGroup.id.isNotEmpty ? _activeGroup : widget.group;
+    return formatMemberLabel(
+      memberId: memberId,
+      group: group,
+      currentUser: _currentUser,
+    );
   }
 
-  String _formatAmount(double amount) {
-    if (amount == amount.roundToDouble()) {
-      return amount.toStringAsFixed(0);
-    }
-    return amount.toStringAsFixed(2);
+  String _formatAmount(double amount) => formatAmount(amount);
+
+  void _openActivityHistory(Group group) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => GroupActivityScreen(
+          group: group,
+          groupService: _groupService,
+          authService: _authService,
+        ),
+      ),
+    );
   }
 
   Future<void> _openAddDebtDialog() async {
-    final members = widget.group.memberIds;
+    final group = _activeGroup.id.isNotEmpty ? _activeGroup : widget.group;
+    final members = group.memberIds;
     if (members.length < 2) {
       await showDialog(
         context: context,
@@ -125,6 +150,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         amount: result.amount,
         note: result.note,
         creatorId: creatorId,
+        actorName: _currentUser?.displayName,
       );
 
       if (!mounted) return;
@@ -143,7 +169,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
   }
 
   Future<void> _openAddExpenseDialog() async {
-    final members = widget.group.memberIds;
+    final group = _activeGroup.id.isNotEmpty ? _activeGroup : widget.group;
+    final members = group.memberIds;
     if (members.isEmpty) return;
 
     final result = await showDialog<_AddExpenseResult>(
@@ -168,6 +195,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         participantIds: result.participantIds,
         note: result.note,
         creatorId: creatorId,
+        actorName: _currentUser?.displayName,
       );
 
       if (!mounted) return;
@@ -239,206 +267,236 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isTrip = widget.group.kind == GroupKind.trip;
+    return StreamBuilder<Group?>(
+      initialData: _groupService.getInitialGroup(widget.group.id) ?? widget.group,
+      stream: _groupService.streamGroup(widget.group.id),
+      builder: (context, groupSnapshot) {
+        final group = groupSnapshot.data ?? widget.group;
+        _activeGroup = group;
+        final isTrip = group.kind == GroupKind.trip;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              widget.group.name,
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-            ),
-            Text(
-              '${isTrip ? 'Trip' : 'Shared group'} · ${widget.group.memberCount} members',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.outline,
+        return Scaffold(
+          appBar: AppBar(
+            title: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  group.name,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
                   ),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.person_add_outlined),
-            tooltip: 'Invite member',
-            onPressed: _shareInvitation,
-          ),
-          if (isTrip)
-            IconButton(
-              icon: const Icon(Icons.receipt_long_outlined),
-              tooltip: 'Add expense',
-              onPressed: _openAddExpenseDialog,
-            ),
-          IconButton(
-            icon: const Icon(Icons.add),
-            tooltip: 'Add debt',
-            onPressed: _openAddDebtDialog,
-          ),
-        ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _openAddDebtDialog,
-        icon: const Icon(Icons.add),
-        label: const Text('Add debt'),
-      ),
-      body: StreamBuilder<List<Debt>>(
-        initialData: _groupService.getInitialDebts(widget.group.id),
-        stream: _groupService.streamDebts(widget.group.id),
-        builder: (context, snapshot) {
-          final isWaiting =
-              snapshot.connectionState == ConnectionState.waiting &&
-                  !snapshot.hasData;
-
-          if (isWaiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          if (snapshot.hasError) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.error_outline,
-                      size: 56,
-                      color: Colors.red,
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Failed to load debts',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '${snapshot.error}',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.black54),
-                    ),
-                    const SizedBox(height: 16),
-                    FilledButton.tonal(
-                      onPressed: () => setState(() {}),
-                      child: const Text('Retry'),
-                    ),
-                  ],
                 ),
+                Text(
+                  '${isTrip ? 'Trip' : 'Shared group'} · ${group.memberCount} members',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: Theme.of(context).colorScheme.outline,
+                      ),
+                ),
+              ],
+            ),
+            actions: [
+              IconButton(
+                icon: const Icon(Icons.person_add_outlined),
+                tooltip: 'Invite member',
+                onPressed: _shareInvitation,
               ),
-            );
-          }
+              if (isTrip)
+                IconButton(
+                  icon: const Icon(Icons.receipt_long_outlined),
+                  tooltip: 'Add expense',
+                  onPressed: _openAddExpenseDialog,
+                ),
+              IconButton(
+                icon: const Icon(Icons.add),
+                tooltip: 'Add debt',
+                onPressed: _openAddDebtDialog,
+              ),
+            ],
+          ),
+          floatingActionButton: FloatingActionButton.extended(
+            onPressed: _openAddDebtDialog,
+            icon: const Icon(Icons.add),
+            label: const Text('Add debt'),
+          ),
+          body: StreamBuilder<List<Debt>>(
+            initialData: _groupService.getInitialDebts(group.id),
+            stream: _groupService.streamDebts(group.id),
+            builder: (context, snapshot) {
+              final isWaiting =
+                  snapshot.connectionState == ConnectionState.waiting &&
+                      !snapshot.hasData;
 
-          final debts = snapshot.data ?? const [];
+              if (isWaiting) {
+                return const Center(child: CircularProgressIndicator());
+              }
 
-          return StreamBuilder<List<Payment>>(
-            initialData: _groupService.getInitialPayments(widget.group.id),
-            stream: _groupService.streamPayments(widget.group.id),
-            builder: (context, paymentSnapshot) {
-              final payments = paymentSnapshot.data ?? const [];
+              if (snapshot.hasError) {
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.error_outline,
+                          size: 56,
+                          color: Colors.red,
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          'Failed to load debts',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '${snapshot.error}',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Colors.black54),
+                        ),
+                        const SizedBox(height: 16),
+                        FilledButton.tonal(
+                          onPressed: () => setState(() {}),
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }
 
-              return StreamBuilder<List<TripExpense>>(
-                initialData: isTrip
-                    ? _groupService.getInitialExpenses(widget.group.id)
-                    : const <TripExpense>[],
-                stream: isTrip
-                    ? _groupService.streamExpenses(widget.group.id)
-                    : Stream.value(const <TripExpense>[]),
-                builder: (context, expenseSnapshot) {
-                  final expenses = expenseSnapshot.data ?? const [];
-                  final balances = Debt.calculateBalances(
-                    widget.group.memberIds,
-                    debts,
-                    payments: payments,
-                    expenses: expenses,
-                  );
-                  final suggestions = Debt.calculateSuggestedPayments(balances);
-                  final remainingByDebtId = Debt.calculateRemainingDebtAmounts(
-                    debts,
-                    payments,
-                  );
-                  final allSettled =
-                      balances.values.every((b) => b.abs() < 0.005);
-                  final pendingPayments =
-                      payments.where((p) => p.isPending).toList();
-                  final historyPayments =
-                      payments.where((p) => !p.isPending).toList();
+              final debts = snapshot.data ?? const [];
 
-                  final currentUid = _currentUser?.uid;
-                  if (currentUid != null && currentUid.isNotEmpty) {
-                    WidgetsBinding.instance.addPostFrameCallback((_) async {
-                      final settings =
-                          await _groupService.getReminderSettings(currentUid);
-                      await _reminderService.refreshForGroup(
-                        group: widget.group,
-                        userId: currentUid,
-                        debts: debts,
+              return StreamBuilder<List<Payment>>(
+                initialData: _groupService.getInitialPayments(group.id),
+                stream: _groupService.streamPayments(group.id),
+                builder: (context, paymentSnapshot) {
+                  final payments = paymentSnapshot.data ?? const [];
+
+                  return StreamBuilder<List<TripExpense>>(
+                    initialData: isTrip
+                        ? _groupService.getInitialExpenses(group.id)
+                        : const <TripExpense>[],
+                    stream: isTrip
+                        ? _groupService.streamExpenses(group.id)
+                        : Stream.value(const <TripExpense>[]),
+                    builder: (context, expenseSnapshot) {
+                      final expenses = expenseSnapshot.data ?? const [];
+                      final balances = Debt.calculateBalances(
+                        group.memberIds,
+                        debts,
                         payments: payments,
                         expenses: expenses,
-                        settings: settings,
                       );
-                    });
-                  }
+                      final suggestions =
+                          Debt.calculateSuggestedPayments(balances);
+                      final remainingByDebtId =
+                          Debt.calculateRemainingDebtAmounts(
+                        debts,
+                        payments,
+                      );
+                      final allSettled =
+                          balances.values.every((b) => b.abs() < 0.005);
+                      final pendingPayments =
+                          payments.where((p) => p.isPending).toList();
+                      final historyPayments =
+                          payments.where((p) => !p.isPending).toList();
 
-                  return CustomScrollView(
-                slivers: [
-                  // -----------------------------------------------------------
-                  // Member Balances Section
-                  // -----------------------------------------------------------
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Member Balances',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleMedium
-                                ?.copyWith(fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 8),
-                          Card(
-                            elevation: 0,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .surfaceContainerHighest
-                                .withValues(alpha: 0.5),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                              side: BorderSide(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .outlineVariant
-                                    .withValues(alpha: 0.5),
-                              ),
-                            ),
+                      final currentUid = _currentUser?.uid;
+                      if (currentUid != null && currentUid.isNotEmpty) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) async {
+                          final settings = await _groupService
+                              .getReminderSettings(currentUid);
+                          await _reminderService.refreshForGroup(
+                            group: group,
+                            userId: currentUid,
+                            debts: debts,
+                            payments: payments,
+                            expenses: expenses,
+                            settings: settings,
+                          );
+                        });
+                      }
+
+                      return CustomScrollView(
+                        slivers: [
+                          // -----------------------------------------------------------
+                          // Member Balances & Activity Button Section
+                          // -----------------------------------------------------------
+                          SliverToBoxAdapter(
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
-                              ),
+                              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                               child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  for (int i = 0;
-                                      i < widget.group.memberIds.length;
-                                      i++) ...[
-                                    if (i > 0) const Divider(height: 1),
-                                    _buildMemberBalanceRow(
-                                      memberId: widget.group.memberIds[i],
-                                      balance: balances[
-                                              widget.group.memberIds[i]] ??
-                                          0.0,
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          'Member Balances',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .titleMedium
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.bold,
+                                              ),
+                                        ),
+                                      ),
+                                      FilledButton.tonalIcon(
+                                        onPressed: () =>
+                                            _openActivityHistory(group),
+                                        icon: const Icon(
+                                          Icons.history,
+                                          size: 18,
+                                        ),
+                                        label: const Text('Activity'),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Card(
+                                    elevation: 0,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .surfaceContainerHighest
+                                        .withValues(alpha: 0.5),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                      side: BorderSide(
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .outlineVariant
+                                            .withValues(alpha: 0.5),
+                                      ),
                                     ),
-                                  ],
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 8,
+                                      ),
+                                      child: Column(
+                                        children: [
+                                          for (int i = 0;
+                                              i < group.memberIds.length;
+                                              i++) ...[
+                                            if (i > 0) const Divider(height: 1),
+                                            _buildMemberBalanceRow(
+                                              memberId: group.memberIds[i],
+                                              balance: balances[
+                                                      group.memberIds[i]] ??
+                                                  0.0,
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ),
+                                  ),
                                 ],
                               ),
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
 
                   // -----------------------------------------------------------
                   // Suggested Payments Section
@@ -696,14 +754,16 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                         ),
                       ),
                     ),
-                ],
-              );
-            },
-          );
-        },
-      );
-    },
-  ),
+                  ],
+                );
+              },
+            );
+          },
+        );
+      },
+    ),
+        );
+      },
     );
   }
 
@@ -810,6 +870,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         recipientId: suggestion.recipientId,
         amount: result.amount,
         note: result.note,
+        actorName: _currentUser?.displayName,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -834,6 +895,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         groupId: widget.group.id,
         paymentId: payment.id,
         userId: userId,
+        actorName: _currentUser?.displayName,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -858,6 +920,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         groupId: widget.group.id,
         paymentId: payment.id,
         userId: userId,
+        actorName: _currentUser?.displayName,
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
