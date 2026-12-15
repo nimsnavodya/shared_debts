@@ -1,4 +1,4 @@
-/// Supported ISO 4217 currency options for groups.
+/// Supported ISO 4217 currency options for profile default and group currencies.
 class CurrencyOption {
   const CurrencyOption({
     required this.code,
@@ -11,7 +11,7 @@ class CurrencyOption {
   String get displayLabel => '$code — $name';
 }
 
-/// Currencies that group creators can choose for a group.
+/// Currencies available for profile default and group currency settings.
 /// Keep this list in sync with `isSupportedCurrency` in `firestore.rules`.
 const List<CurrencyOption> supportedCurrencies = [
   CurrencyOption(code: 'LKR', name: 'Sri Lankan Rupee'),
@@ -26,8 +26,8 @@ const List<CurrencyOption> supportedCurrencies = [
   CurrencyOption(code: 'JPY', name: 'Japanese Yen'),
 ];
 
-/// Default pre-selected currency in the "Create a group" form.
-const String defaultNewGroupCurrency = 'LKR';
+/// Default currency used for new profiles and existing groups without a currency.
+const String defaultCurrency = 'LKR';
 
 /// Normalizes [code] (trimmed, uppercase) if it is supported; otherwise null.
 String? normalizeCurrencyCode(String? code) {

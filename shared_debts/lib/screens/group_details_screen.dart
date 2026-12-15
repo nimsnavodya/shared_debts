@@ -9,8 +9,9 @@ import '../models/trip_expense.dart';
 import '../services/auth_service.dart';
 import '../services/group_service.dart';
 import '../services/reminder_service.dart';
+import '../utils/currencies.dart';
 import '../utils/formatters.dart';
-import '../widgets/choose_currency_dialog.dart';
+import '../widgets/currency_dialogs.dart';
 import 'group_activity_screen.dart';
 
 class GroupDetailsScreen extends StatefulWidget {
@@ -93,24 +94,26 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     );
   }
 
-  String? get _activeCurrency =>
-      (_activeGroup.id.isNotEmpty ? _activeGroup : widget.group).currency;
+  String _activeCurrency = defaultCurrency;
 
   String _formatAmount(double amount) =>
       formatAmount(amount, currency: _activeCurrency);
 
-  Future<void> _openChooseCurrencyDialog(Group group) async {
+  Future<void> _openGroupCurrencySettings(Group group) async {
     final userId = _currentUser?.uid;
-    if (userId == null || userId != group.creatorId || group.hasCurrency) {
-      return;
-    }
+    final isCreator =
+        userId != null && userId.isNotEmpty && userId == group.creatorId;
 
     final chosen = await showDialog<String>(
       context: context,
-      builder: (_) => ChooseCurrencyDialog(groupName: group.name),
+      builder: (_) => GroupCurrencyDialog(
+        groupName: group.name,
+        currentCurrency: group.effectiveCurrency,
+        isCreator: isCreator,
+      ),
     );
 
-    if (!mounted || chosen == null) return;
+    if (!mounted || chosen == null || !isCreator) return;
 
     try {
       await _groupService.setGroupCurrency(
@@ -120,13 +123,17 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Currency set to $chosen')),
+        SnackBar(
+          content: Text(
+            'Group currency changed to $chosen (label only, amounts unchanged)',
+          ),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Failed to set currency: $e'),
+          content: Text('Failed to update group currency: $e'),
           backgroundColor: Colors.red,
         ),
       );
@@ -307,11 +314,14 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<Group?>(
-      initialData: _groupService.getInitialGroup(widget.group.id) ?? widget.group,
+      initialData:
+          _groupService.getInitialGroup(widget.group.id) ?? widget.group,
       stream: _groupService.streamGroup(widget.group.id),
       builder: (context, groupSnapshot) {
         final group = groupSnapshot.data ?? widget.group;
         _activeGroup = group;
+        final groupCurrency = group.effectiveCurrency;
+        _activeCurrency = groupCurrency;
         final isTrip = group.kind == GroupKind.trip;
 
         return Scaffold(
@@ -327,11 +337,12 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                   ),
                 ),
                 Text(
-                  '${isTrip ? 'Trip' : 'Shared group'} · ${group.memberCount} members'
-                  '${group.hasCurrency ? ' · ${group.currency}' : ''}',
+                  '${isTrip ? 'Trip' : 'Shared group'} · ${group.memberCount} members · $groupCurrency',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Theme.of(context).colorScheme.outline,
                       ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
@@ -454,27 +465,13 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                             payments: payments,
                             expenses: expenses,
                             settings: settings,
+                            currency: groupCurrency,
                           );
                         });
                       }
 
                       return CustomScrollView(
                         slivers: [
-                          // -----------------------------------------------------------
-                          // Missing Currency Prompt (for existing groups without one)
-                          // -----------------------------------------------------------
-                          if (!group.hasCurrency)
-                            SliverToBoxAdapter(
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                                child: _buildMissingCurrencyBanner(
-                                  context,
-                                  group,
-                                ),
-                              ),
-                            ),
-
                           // -----------------------------------------------------------
                           // Member Balances & Activity Button Section
                           // -----------------------------------------------------------
@@ -484,12 +481,16 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Row(
-                                    mainAxisAlignment:
-                                        MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Expanded(
-                                        child: Text(
+                                  SizedBox(
+                                    width: double.infinity,
+                                    child: Wrap(
+                                      alignment: WrapAlignment.spaceBetween,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      spacing: 8,
+                                      runSpacing: 8,
+                                      children: [
+                                        Text(
                                           'Member Balances',
                                           style: Theme.of(context)
                                               .textTheme
@@ -498,17 +499,36 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                                                 fontWeight: FontWeight.bold,
                                               ),
                                         ),
-                                      ),
-                                      FilledButton.tonalIcon(
-                                        onPressed: () =>
-                                            _openActivityHistory(group),
-                                        icon: const Icon(
-                                          Icons.history,
-                                          size: 18,
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            OutlinedButton.icon(
+                                              onPressed: () =>
+                                                  _openGroupCurrencySettings(
+                                                group,
+                                              ),
+                                              icon: const Icon(
+                                                Icons.currency_exchange,
+                                                size: 16,
+                                              ),
+                                              label: Text(
+                                                'Currency ($groupCurrency)',
+                                              ),
+                                            ),
+                                            const SizedBox(width: 8),
+                                            FilledButton.tonalIcon(
+                                              onPressed: () =>
+                                                  _openActivityHistory(group),
+                                              icon: const Icon(
+                                                Icons.history,
+                                                size: 18,
+                                              ),
+                                              label: const Text('Activity'),
+                                            ),
+                                          ],
                                         ),
-                                        label: const Text('Activity'),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                   const SizedBox(height: 8),
                                   Card(
@@ -822,109 +842,6 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     );
   }
 
-  Widget _buildMissingCurrencyBanner(BuildContext context, Group group) {
-    final isCreator =
-        _currentUser != null && _currentUser!.uid == group.creatorId;
-
-    if (isCreator) {
-      return Card(
-        elevation: 0,
-        margin: EdgeInsets.zero,
-        color: Colors.amber.shade50,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: Colors.amber.shade200),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.currency_exchange,
-                    size: 20,
-                    color: Colors.amber.shade900,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Currency not set',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                        color: Colors.amber.shade900,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Choose the currency for this group. Existing stored amounts '
-                'will stay the same and will not be converted.',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: Colors.amber.shade900,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton.tonal(
-                  onPressed: () => _openChooseCurrencyDialog(group),
-                  child: const Text('Choose currency'),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return Card(
-      elevation: 0,
-      margin: EdgeInsets.zero,
-      color: Theme.of(context)
-          .colorScheme
-          .surfaceContainerHighest
-          .withValues(alpha: 0.6),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(
-          color: Theme.of(context)
-              .colorScheme
-              .outlineVariant
-              .withValues(alpha: 0.5),
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Row(
-          children: [
-            Icon(
-              Icons.info_outline,
-              size: 18,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'Currency not set yet. Ask the group creator to choose a '
-                'currency for this group.',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildMemberBalanceRow({
     required String memberId,
     required double balance,
@@ -1015,7 +932,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       builder: (_) => _RequestPaymentDialog(
         payerLabel: _formatMemberLabel(suggestion.payerId),
         recipientLabel: _formatMemberLabel(suggestion.recipientId),
-        initialAmount: formatAmount(suggestion.amount),
+        initialAmount: formatPlainNumber(suggestion.amount),
         currency: _activeCurrency,
       ),
     );

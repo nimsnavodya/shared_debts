@@ -154,7 +154,7 @@ await runTest('1. Invitations + Atomic 3-write join batch (group update + member
         ['createdAt']
       ),
     ]),
-    'alice creates group'
+    'alice creates group with LKR currency'
   );
 
   // Outsider cannot create an invitation for Alice's group
@@ -812,31 +812,75 @@ await runTest('5. Member profile name self-update & reminder settings rules', as
   assertDenied(await deleteDoc('alice', 'users/alice'), 'deleting reminder doc denied');
 });
 
-await runTest('6. Group currency rules (required on create, creator-only backfill, immutable once set)', async () => {
-  // Creating a new group without currency -> DENY
-  assertDenied(
+await runTest('6. Personal default currency & creator-only group currency rules', async () => {
+  // --- Personal default currency in users/{userId} ---
+  // Alice saves only defaultCurrency (no reminder fields yet) -> ALLOW
+  assertOk(
     await commit('alice', [
-      setWrite(
-        'groups/g_no_curr',
+      setWrite('users/alice', { defaultCurrency: str('USD') }, ['updatedAt']),
+    ]),
+    'alice sets personal defaultCurrency alone'
+  );
+  assertOk(await getDoc('alice', 'users/alice'), 'alice reads own defaultCurrency');
+  assertDenied(await getDoc('bob', 'users/alice'), 'bob cannot read alice preferences');
+
+  // Alice merges reminder preferences alongside existing defaultCurrency -> ALLOW
+  assertOk(
+    await commit('alice', [
+      updateWrite(
+        'users/alice',
         {
-          name: str('No Currency'),
-          kind: str('shared'),
-          creatorId: str('alice'),
-          memberIds: arr([str('alice')]),
+          reminderEnabled: boolVal(true),
+          reminderIntervalDays: intVal(14),
         },
-        ['createdAt']
+        ['reminderEnabled', 'reminderIntervalDays'],
+        ['updatedAt']
       ),
     ]),
-    'creating group without currency denied'
+    'alice merges reminder preferences with existing defaultCurrency'
   );
 
-  // Creating a new group with unsupported currency -> DENY
+  // Alice updates defaultCurrency while keeping reminder preferences -> ALLOW
+  assertOk(
+    await commit('alice', [
+      updateWrite(
+        'users/alice',
+        { defaultCurrency: str('EUR') },
+        ['defaultCurrency'],
+        ['updatedAt']
+      ),
+    ]),
+    'alice updates defaultCurrency alongside reminder preferences'
+  );
+
+  // Invalid defaultCurrency, unknown fields, other user writes, or delete -> DENY
+  assertDenied(
+    await commit('alice', [
+      updateWrite('users/alice', { defaultCurrency: str('FAKE') }, ['defaultCurrency']),
+    ]),
+    'unsupported personal defaultCurrency denied'
+  );
+  assertDenied(
+    await commit('alice', [
+      setWrite('users/alice', { defaultCurrency: str('USD'), isAdmin: boolVal(true) }),
+    ]),
+    'unexpected extra field on user doc denied'
+  );
+  assertDenied(
+    await commit('bob', [
+      updateWrite('users/alice', { defaultCurrency: str('GBP') }, ['defaultCurrency']),
+    ]),
+    'bob cannot update alice defaultCurrency'
+  );
+  assertDenied(await deleteDoc('alice', 'users/alice'), 'cannot delete own user doc');
+
+  // --- Group creation currency validation ---
   assertDenied(
     await commit('alice', [
       setWrite(
-        'groups/g_bad_curr',
+        'groups/g_bad',
         {
-          name: str('Bad Currency'),
+          name: str('Bad Currency Group'),
           kind: str('shared'),
           creatorId: str('alice'),
           memberIds: arr([str('alice')]),
@@ -848,14 +892,13 @@ await runTest('6. Group currency rules (required on create, creator-only backfil
     'creating group with unsupported currency denied'
   );
 
-  // Creating a new group with valid currency -> ALLOW
   assertOk(
     await commit('alice', [
       setWrite(
-        'groups/g_usd',
+        'groups/g_new',
         {
-          name: str('USD Group'),
-          kind: str('shared'),
+          name: str('USD Trip'),
+          kind: str('trip'),
           creatorId: str('alice'),
           memberIds: arr([str('alice')]),
           currency: str('USD'),
@@ -863,78 +906,108 @@ await runTest('6. Group currency rules (required on create, creator-only backfil
         ['createdAt']
       ),
     ]),
-    'creating group with valid currency allowed'
+    'creating group with supported USD currency allowed'
   );
 
-  // Seed a legacy existing group without currency (with creator alice and member bob)
+  // Seed legacy group (no currency field) and an existing group (USD) with both alice (creator) & bob (member)
   await commit(null, [
     setWrite('groups/g_legacy', {
-      name: str('Legacy Group'),
+      name: str('Old Group'),
       kind: str('shared'),
       creatorId: str('alice'),
       memberIds: arr([str('alice'), str('bob')]),
     }),
+    setWrite('groups/g_shared', {
+      name: str('New Group'),
+      kind: str('shared'),
+      creatorId: str('alice'),
+      memberIds: arr([str('alice'), str('bob')]),
+      currency: str('USD'),
+    }),
+    setWrite('invitations/INV_CURR_001', {
+      groupId: str('g_shared'),
+      creatorId: str('alice'),
+    }),
   ], { admin: true });
 
-  // Ordinary member (bob) CANNOT set missing currency -> DENY
+  // Ordinary member Bob CANNOT set or change currency on legacy or existing group -> DENY
   assertDenied(
     await commit('bob', [
-      updateWrite('groups/g_legacy', { currency: str('EUR') }, ['currency']),
+      updateWrite('groups/g_legacy', { currency: str('USD') }, ['currency']),
     ]),
-    'ordinary member cannot set missing currency'
+    'ordinary member cannot set currency on legacy group'
+  );
+  assertDenied(
+    await commit('bob', [
+      updateWrite('groups/g_shared', { currency: str('EUR') }, ['currency']),
+    ]),
+    'ordinary member cannot change currency on existing group'
   );
 
-  // Outsider CANNOT set missing currency -> DENY
+  // Outsider CANNOT change group currency -> DENY
   assertDenied(
     await commit('outsider', [
-      updateWrite('groups/g_legacy', { currency: str('EUR') }, ['currency']),
+      updateWrite('groups/g_shared', { currency: str('EUR') }, ['currency']),
     ]),
-    'outsider cannot set missing currency'
+    'outsider cannot change group currency'
   );
 
-  // Creator CANNOT set unsupported currency -> DENY
+  // Joiner Charlie CANNOT sneak a currency change into the join update -> DENY
+  assertDenied(
+    await commit('charlie', [
+      updateWrite(
+        'groups/g_shared',
+        {
+          memberIds: arr([str('alice'), str('bob'), str('charlie')]),
+          inviteToken: str('INV_CURR_001'),
+          currency: str('JPY'),
+        },
+        ['memberIds', 'inviteToken', 'currency']
+      ),
+    ]),
+    'joiner cannot modify currency while joining'
+  );
+
+  // Creator Alice CANNOT set unsupported currency or change name alongside currency -> DENY
   assertDenied(
     await commit('alice', [
-      updateWrite('groups/g_legacy', { currency: str('BTC') }, ['currency']),
+      updateWrite('groups/g_shared', { currency: str('FAKE') }, ['currency']),
     ]),
-    'creator cannot set unsupported currency'
+    'creator cannot set unsupported group currency'
   );
-
-  // Creator CANNOT modify other fields while setting missing currency -> DENY
   assertDenied(
     await commit('alice', [
       updateWrite(
-        'groups/g_legacy',
+        'groups/g_shared',
         { currency: str('EUR'), name: str('Renamed') },
         ['currency', 'name']
       ),
     ]),
-    'creator cannot rename group while setting currency'
+    'creator cannot change group name together with currency'
   );
 
-  // Creator sets missing valid currency -> ALLOW
+  // Creator Alice CAN change currency on both legacy group and existing group -> ALLOW
   assertOk(
     await commit('alice', [
-      updateWrite('groups/g_legacy', { currency: str('EUR') }, ['currency']),
+      updateWrite('groups/g_legacy', { currency: str('GBP') }, ['currency']),
     ]),
-    'creator sets missing currency on legacy group'
+    'creator sets currency on legacy group'
   );
-
-  // Once currency is set, ordinary member (bob) CANNOT change it -> DENY
-  assertDenied(
-    await commit('bob', [
-      updateWrite('groups/g_legacy', { currency: str('USD') }, ['currency']),
-    ]),
-    'ordinary member cannot change already-set currency'
-  );
-
-  // Once currency is set, creator (alice) ALSO cannot change it -> DENY
-  assertDenied(
+  assertOk(
     await commit('alice', [
-      updateWrite('groups/g_legacy', { currency: str('USD') }, ['currency']),
+      updateWrite('groups/g_shared', { currency: str('EUR') }, ['currency']),
     ]),
-    'creator cannot change already-set currency'
+    'creator changes currency on existing group'
   );
+
+  // Both members can read the updated shared group document
+  assertOk(await getDoc('alice', 'groups/g_shared'), 'creator reads updated group');
+  assertOk(await getDoc('bob', 'groups/g_shared'), 'member reads updated shared group currency');
+  assertDenied(await getDoc('outsider', 'groups/g_shared'), 'outsider still cannot read group');
+
+  // Unused app_settings / app_admins collections remain closed (default deny)
+  assertDenied(await getDoc('alice', 'app_settings/currency'), 'removed app_settings denied');
+  assertDenied(await getDoc('alice', 'app_admins/alice'), 'removed app_admins denied');
 });
 
 console.log(`\nFirestore Rules Emulator Tests: ${passed} passed, ${failed} failed`);

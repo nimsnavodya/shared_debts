@@ -21,7 +21,7 @@ service cloud.firestore {
       allow read: if isSignedIn() && request.auth.uid in resource.data.memberIds;
 
       // 2. Create – the caller must be authenticated, be the creator, be the only
-      //    initial member, provide a non‑empty name, and choose a supported currency.
+      //    initial member, provide a non‑empty name, and (if provided) a supported currency.
       //    Optional memberNames may only store the creator's name.
       allow create: if isSignedIn()
                      && request.resource.data.creatorId == request.auth.uid
@@ -29,8 +29,10 @@ service cloud.firestore {
                      && request.resource.data.memberIds == [request.auth.uid]
                      && request.resource.data.name is string
                      && request.resource.data.name.size() > 0
-                     && 'currency' in request.resource.data
-                     && isSupportedCurrency(request.resource.data.currency)
+                     && (
+                       !('currency' in request.resource.data)
+                       || isSupportedCurrency(request.resource.data.currency)
+                     )
                      && (
                        !('memberNames' in request.resource.data)
                        || (
@@ -47,8 +49,7 @@ service cloud.firestore {
       //    (a) A signed-in user to join the group using a valid invitation token
       //        (optionally saving their own display name in memberNames), OR
       //    (b) An existing group member to update only their own display name in memberNames, OR
-      //    (c) The group creator to set a missing currency once for an existing group.
-      //        Once a currency is set, nobody can change it.
+      //    (c) The group creator to change only the group's shared currency to a supported code.
       allow update: if isSignedIn()
                      && (
                        (
@@ -90,7 +91,6 @@ service cloud.firestore {
                        || (
                          request.auth.uid == resource.data.creatorId
                          && request.auth.uid in resource.data.memberIds
-                         && (!('currency' in resource.data) || resource.data.currency == null || resource.data.currency == '')
                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currency'])
                          && isSupportedCurrency(request.resource.data.currency)
                        )
@@ -497,19 +497,47 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------------------
-    // Users collection – personal reminder preferences
+    // Users collection – personal preferences (reminders & default currency)
     // ---------------------------------------------------------------------
     match /users/{userId} {
       // Only the signed-in user can read their own preference document
       allow read: if isSignedIn() && request.auth.uid == userId;
 
-      // Only the signed-in user can create or update their own reminder preference
+      // Only the signed-in user can create or update their own preferences:
+      // - reminderEnabled / reminderIntervalDays (optional pair, validated if present)
+      // - defaultCurrency (optional, must be a supported currency if present)
       allow create, update: if isSignedIn()
                             && request.auth.uid == userId
-                            && request.resource.data.reminderEnabled is bool
-                            && request.resource.data.reminderIntervalDays is int
-                            && request.resource.data.reminderIntervalDays >= 1
-                            && request.resource.data.reminderIntervalDays <= 365;
+                            && request.resource.data.keys().hasOnly([
+                                 'reminderEnabled',
+                                 'reminderIntervalDays',
+                                 'defaultCurrency',
+                                 'updatedAt'
+                               ])
+                            && (
+                              'reminderEnabled' in request.resource.data
+                              || 'defaultCurrency' in request.resource.data
+                            )
+                            && (
+                              !(
+                                'reminderEnabled' in request.resource.data
+                                || 'reminderIntervalDays' in request.resource.data
+                              )
+                              || (
+                                request.resource.data.reminderEnabled is bool
+                                && request.resource.data.reminderIntervalDays is int
+                                && request.resource.data.reminderIntervalDays >= 1
+                                && request.resource.data.reminderIntervalDays <= 365
+                              )
+                            )
+                            && (
+                              !('defaultCurrency' in request.resource.data)
+                              || isSupportedCurrency(request.resource.data.defaultCurrency)
+                            )
+                            && (
+                              !('updatedAt' in request.resource.data)
+                              || request.resource.data.updatedAt is timestamp
+                            );
 
       allow delete: if false;
     }

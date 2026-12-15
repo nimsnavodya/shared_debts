@@ -63,6 +63,8 @@ We use `cloud_firestore` to save and load groups in real time from Google Cloud 
    - `kind` (String): Either `'shared'` (general group) or `'trip'` (travel group).
    - `creatorId` (String): The Firebase Authentication UID of the person who created the group.
    - `memberIds` (List of Strings): The Firebase user IDs of everyone in the group. The creator is automatically added as the first member: `[creatorId]`.
+   - `memberNames` (Map of String to String, optional): Readable Google display names saved by each member (each user can only update their own name).
+   - `currency` (String, optional): The group's shared currency code (for example, `'LKR'` or `'USD'`). New groups automatically use the creator's default currency; older groups without this field use `'LKR'`.
    - `createdAt` (Timestamp): Server timestamp when the group was created.
 
 ### How groups are loaded in the app
@@ -77,8 +79,8 @@ We use `cloud_firestore` to save and load groups in real time from Google Cloud 
 We protect user data with Firestore rules:
 - **Groups**:
   - **Read**: Only signed-in users who belong to the group (`request.auth.uid in resource.data.memberIds`) can view the group.
-  - **Create**: Only authenticated users can create groups, where `creatorId` matches their Firebase UID and `memberIds` starts with only their UID.
-  - **Update**: Only existing members can update group information, or new members joining with a valid one-time invitation token.
+  - **Create**: Only authenticated users can create groups, where `creatorId` matches their Firebase UID, `memberIds` starts with only their UID, and `currency` (if provided) is a supported currency code.
+  - **Update**: Allows (a) a new member joining with a valid one-time invitation token, (b) an existing member updating only their own display name in `memberNames`, or (c) the group creator changing only the group's shared `currency` to a supported currency code.
   - **Delete**: Group deletion is disabled for now.
 - **Invitations (`invitations/{token}`)**:
   - **Create**: Only current group members can create an invitation token for their group.
@@ -95,7 +97,7 @@ We protect user data with Firestore rules:
   - **Update**: Only `'pending'` payments can be updated. The named recipient can confirm a payment (`'confirmed'`), and the named payer can cancel their own request (`'cancelled'`). No one else can change them, and confirmed or cancelled payments cannot be modified again.
   - **Delete**: Payment deletion is disabled so the group keeps a permanent history.
 - **Users (`users/{userId}`)**:
-  - **Read / Write**: Each signed-in user can read and update only their own personal reminder preference (`reminderEnabled` and `reminderIntervalDays` between 1 and 365). No other user can access it.
+  - **Read / Write**: Each signed-in user can read and update only their own personal preference document (`reminderEnabled`, `reminderIntervalDays` between 1 and 365, and/or personal `defaultCurrency` for new groups). No other user can access it, unknown fields are blocked, and deletion is disabled.
 - **Trip Expenses (`groups/{groupId}/expenses/{expenseId}`)**:
   - **Read**: Only signed-in members of the group can view trip expenses.
   - **Create**: Only signed-in members of the group can add an expense for that group (with a non-empty name, positive amount, valid payer in the group, and at least one sharing member).
@@ -144,14 +146,31 @@ The app automatically calculates the net balance for each group member from all 
    - Member C owes Member A `50`.
    - All three net balances equal `0` (they cancel each other out).
 5. Formatting:
-   - Positive balances display in green (`+50.00` - "is owed 50.00").
-   - Negative balances display in red (`-50.00` - "owes 50.00").
-   - Zero balances display in grey (`0` - "settled up").
-   - No hardcoded currency symbols are used until a currency preference is selected.
+   - Positive balances display in green (`+LKR 50` - "is owed LKR 50").
+   - Negative balances display in red (`-LKR 50` - "owes LKR 50").
+   - Zero balances display in grey (`LKR 0` - "settled up").
+   - Every group uses its own shared currency (default **LKR**) consistently across balances, debts, trip expenses, payment suggestions, payment history, activity history, and payment reminders.
+   - The app never converts amounts between currencies — every stored number stays exact.
+
+## Currency Settings (Profile Default & Per-Group Currency)
+
+### How currency works
+- **Default currency in Profile (for new groups)**:
+  - Tap your profile avatar in the top-right corner of the **Groups** screen and tap **Default currency (LKR)** to choose your personal default currency (stored at `users/{userId}`).
+  - Every user's default starts as **LKR**.
+  - Whenever you create a new group, it starts with your personal default currency.
+  - Changing your Profile default applies to **new groups only** — it does not change groups that already exist.
+- **Existing groups with no currency**:
+  - Older groups that were saved before currency existed automatically use **LKR**. They do not show a "Currency not set" warning, and none of their stored amounts are changed.
+- **Shared group currency (changed only by the group creator)**:
+  - Each group has one shared currency shown to every member of that group across balances, debts, trip expenses, suggested payments, payment history, reminders, and activity history.
+  - Open any group and tap **Currency (LKR)** next to **Member Balances**.
+  - **Group creator**: Can choose a new currency for that group. Before saving, the app shows a confirmation message explaining that changing currency updates the **displayed label only** for all group members and **does not convert or change any stored amounts**.
+  - **Other members**: Can view the group's currency, with a clear note that only the group creator can change it.
 
 ### Group Details Screen
 - **Opening a group**: Tapping any group tile on the Groups screen opens `GroupDetailsScreen`.
-- **Top Summary**: Displays group title, kind (Shared/Trip), member count, an **Invite member** button, an **Add debt** action, and an **Activity** button next to **Member Balances**.
+- **Top Summary**: Displays group title, kind (Shared/Trip), member count, shared currency, an **Invite member** button, an **Add debt** action, and **Currency** + **Activity** buttons next to **Member Balances**.
 - **Member Balances**: Shows every member's current net balance (calculated from open debts and confirmed payments).
 - **Suggested payments**: Shows the smallest number of transfers needed to settle all balances (for example, `Nimsara pays Member 2 — 400`). If everyone's balance is zero, it shows **Everyone is settled up**.
 - **Pending requests**: When a payer taps **I paid** and sends a payment request (for the full amount or a partial amount), it appears under **Pending requests**. Pending requests do not change balances yet. The payer can **Cancel** it, and the recipient can **Confirm** they received the money.

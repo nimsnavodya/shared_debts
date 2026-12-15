@@ -1,5 +1,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../utils/currencies.dart';
+
 enum GroupKind { shared, trip }
 
 class Group {
@@ -25,19 +27,20 @@ class Group {
   final String? currency;
   final DateTime? createdAt;
 
-  /// True when a currency code has been explicitly chosen for this group.
-  bool get hasCurrency => currency != null && currency!.trim().isNotEmpty;
+  /// Returns this group's shared currency code, defaulting to [defaultCurrency]
+  /// ('LKR') for existing groups that do not have a stored currency.
+  String get effectiveCurrency =>
+      normalizeCurrencyCode(currency) ?? defaultCurrency;
 
   Map<String, dynamic> toMap() {
-    final cleanCurrency =
-        hasCurrency ? currency!.trim().toUpperCase() : null;
+    final normalizedCurrency = normalizeCurrencyCode(currency);
     return {
       'name': name,
       'kind': kind.name,
       'creatorId': creatorId,
       'memberIds': memberIds,
       if (memberNames.isNotEmpty) 'memberNames': memberNames,
-      if (cleanCurrency != null) 'currency': cleanCurrency,
+      'currency': ?normalizedCurrency,
       'createdAt': createdAt != null
           ? Timestamp.fromDate(createdAt!)
           : FieldValue.serverTimestamp(),
@@ -67,12 +70,6 @@ class Group {
       });
     }
 
-    final currencyRaw = map['currency'];
-    String? currency;
-    if (currencyRaw is String && currencyRaw.trim().isNotEmpty) {
-      currency = currencyRaw.trim().toUpperCase();
-    }
-
     DateTime? createdAt;
     final createdRaw = map['createdAt'];
     if (createdRaw is Timestamp) {
@@ -85,6 +82,10 @@ class Group {
         ? memberIds.length
         : (map['memberCount'] as int? ?? 1);
 
+    final rawCurrency = map['currency'];
+    final storedCurrency =
+        rawCurrency is String ? normalizeCurrencyCode(rawCurrency) : null;
+
     return Group(
       id: id,
       name: map['name'] as String? ?? 'Untitled Group',
@@ -93,7 +94,7 @@ class Group {
       creatorId: map['creatorId'] as String? ?? '',
       memberIds: memberIds,
       memberNames: memberNames,
-      currency: currency,
+      currency: storedCurrency,
       createdAt: createdAt,
     );
   }

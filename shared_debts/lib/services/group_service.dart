@@ -18,6 +18,11 @@ class GroupService {
 
   final FirebaseFirestore? _customFirestore;
 
+  // In-memory storage for per-user default currency (defaults to LKR)
+  final Map<String, String> _inMemoryDefaultCurrencies = {};
+  final Map<String, StreamController<String>>
+      _inMemoryDefaultCurrencyControllers = {};
+
   // In-memory fallback for testing or when Firebase is not initialized
   final List<Group> _inMemoryGroups = [];
   StreamController<List<Group>>? _inMemoryController;
@@ -223,11 +228,119 @@ class GroupService {
     _getInMemoryController().add(List.unmodifiable(_inMemoryGroups));
   }
 
-  /// Sets the currency on an existing group that does not yet have one.
+  // ---------------------------------------------------------------
+  //  Personal Default Currency Setting (used for new groups)
+  // ---------------------------------------------------------------
+
+  StreamController<String> _getInMemoryDefaultCurrencyController(
+    String userId,
+  ) {
+    return _inMemoryDefaultCurrencyControllers.putIfAbsent(
+      userId,
+      () => StreamController<String>.broadcast(
+        onListen: () {
+          final current =
+              _inMemoryDefaultCurrencies[userId] ?? defaultCurrency;
+          _inMemoryDefaultCurrencyControllers[userId]?.add(current);
+        },
+      ),
+    );
+  }
+
+  /// Returns the last known personal default currency for [userId] (defaults to LKR).
+  String getInitialDefaultCurrency(String? userId) {
+    if (userId == null || userId.trim().isEmpty) return defaultCurrency;
+    return _inMemoryDefaultCurrencies[userId] ?? defaultCurrency;
+  }
+
+  /// Streams [userId]'s personal default currency from `users/{userId}`,
+  /// defaulting to [defaultCurrency] ('LKR') when not set.
+  Stream<String> streamDefaultCurrency(String? userId) {
+    if (userId == null || userId.trim().isEmpty) {
+      return Stream.value(defaultCurrency);
+    }
+    final firestore = _firestore;
+    if (firestore != null) {
+      if (userId == 'guest_user') {
+        return Stream.value(defaultCurrency);
+      }
+      return firestore
+          .collection('users')
+          .doc(userId)
+          .snapshots()
+          .map((doc) {
+            final raw = doc.data()?['defaultCurrency'];
+            final resolved =
+                (raw is String ? normalizeCurrencyCode(raw) : null) ??
+                    defaultCurrency;
+            _inMemoryDefaultCurrencies[userId] = resolved;
+            return resolved;
+          })
+          .handleError((Object e) {
+            debugPrint('GroupService: Could not stream default currency: $e');
+          });
+    }
+    return _getInMemoryDefaultCurrencyController(userId).stream;
+  }
+
+  /// Fetches [userId]'s personal default currency once (defaults to LKR).
+  Future<String> getDefaultCurrency(String? userId) async {
+    if (userId == null || userId.trim().isEmpty) return defaultCurrency;
+    final firestore = _firestore;
+    if (firestore != null) {
+      if (userId == 'guest_user') return defaultCurrency;
+      try {
+        final doc = await firestore.collection('users').doc(userId).get();
+        final raw = doc.data()?['defaultCurrency'];
+        final resolved =
+            (raw is String ? normalizeCurrencyCode(raw) : null) ??
+                defaultCurrency;
+        _inMemoryDefaultCurrencies[userId] = resolved;
+        return resolved;
+      } catch (e) {
+        debugPrint('GroupService: Could not fetch default currency: $e');
+        return _inMemoryDefaultCurrencies[userId] ?? defaultCurrency;
+      }
+    }
+    return _inMemoryDefaultCurrencies[userId] ?? defaultCurrency;
+  }
+
+  /// Saves [userId]'s personal default currency in `users/{userId}`.
+  /// Applies to new groups created by [userId]; does not alter existing groups.
+  Future<void> setDefaultCurrency({
+    required String userId,
+    required String currency,
+  }) async {
+    if (userId.trim().isEmpty) {
+      throw Exception('User must be signed in');
+    }
+    final normalized = normalizeCurrencyCode(currency);
+    if (normalized == null) {
+      throw Exception('Unsupported currency: $currency');
+    }
+
+    final firestore = _firestore;
+    if (firestore != null) {
+      await firestore.collection('users').doc(userId).set({
+        'defaultCurrency': normalized,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+      _inMemoryDefaultCurrencies[userId] = normalized;
+      return;
+    }
+
+    _inMemoryDefaultCurrencies[userId] = normalized;
+    _getInMemoryDefaultCurrencyController(userId).add(normalized);
+  }
+
+  // ---------------------------------------------------------------
+  //  Per-Group Shared Currency Setting (creator-only updates)
+  // ---------------------------------------------------------------
+
+  /// Updates a group's shared currency label.
   ///
-  /// Only the group creator may set a missing currency. Once set, the currency
-  /// cannot be changed, and no stored debt, expense, or payment amounts are
-  /// altered or converted.
+  /// Only the group creator can change a group's currency. Stored debt,
+  /// expense, and payment numbers are never modified or converted.
   Future<void> setGroupCurrency({
     required String groupId,
     required String userId,
@@ -243,32 +356,21 @@ class GroupService {
 
     final firestore = _firestore;
     if (firestore != null) {
-      final groupRef = firestore.collection('groups').doc(groupId);
-      await firestore.runTransaction((transaction) async {
-        final snap = await transaction.get(groupRef);
-        if (!snap.exists || snap.data() == null) {
-          throw Exception('Group not found');
-        }
-        final existing = Group.fromMap(snap.id, snap.data()!);
-        if (existing.creatorId != userId) {
-          throw Exception('Only the group creator can set the group currency');
-        }
-        if (existing.hasCurrency) {
-          throw Exception('Group currency has already been set');
-        }
-        transaction.update(groupRef, {'currency': normalized});
+      await firestore.collection('groups').doc(groupId).update({
+        'currency': normalized,
       });
       return;
     }
 
     final idx = _inMemoryGroups.indexWhere((g) => g.id == groupId);
-    if (idx == -1) throw Exception('Group not found');
-    final existing = _inMemoryGroups[idx];
-    if (existing.creatorId != userId) {
-      throw Exception('Only the group creator can set the group currency');
+    if (idx == -1) {
+      throw Exception('Group not found');
     }
-    if (existing.hasCurrency) {
-      throw Exception('Group currency has already been set');
+    final existing = _inMemoryGroups[idx];
+    if (existing.creatorId != userId || !existing.memberIds.contains(userId)) {
+      throw Exception(
+        'Only the group creator can change this group\'s currency',
+      );
     }
 
     _inMemoryGroups[idx] = Group(
@@ -343,14 +445,6 @@ class GroupService {
     String? creatorName,
     String? currency,
   }) async {
-    String? normalizedCurrency;
-    if (currency != null) {
-      normalizedCurrency = normalizeCurrencyCode(currency);
-      if (normalizedCurrency == null) {
-        throw Exception('Unsupported currency: $currency');
-      }
-    }
-
     final firestore = _firestore;
     final now = DateTime.now();
     final cleanCreatorName = _cleanProfileName(creatorName, creatorId);
@@ -358,10 +452,18 @@ class GroupService {
         ? <String, String>{creatorId: cleanCreatorName}
         : const <String, String>{};
 
-    if (firestore != null) {
-      if (normalizedCurrency == null) {
-        throw Exception('Choose a valid currency for the group');
+    final String resolvedCurrency;
+    if (currency != null) {
+      final normalized = normalizeCurrencyCode(currency);
+      if (normalized == null) {
+        throw Exception('Unsupported currency: $currency');
       }
+      resolvedCurrency = normalized;
+    } else {
+      resolvedCurrency = await getDefaultCurrency(creatorId);
+    }
+
+    if (firestore != null) {
       try {
         final docRef = firestore.collection('groups').doc();
         await docRef.set({
@@ -370,7 +472,7 @@ class GroupService {
           'creatorId': creatorId,
           'memberIds': [creatorId],
           if (memberNames.isNotEmpty) 'memberNames': memberNames,
-          'currency': normalizedCurrency,
+          'currency': resolvedCurrency,
           'createdAt': FieldValue.serverTimestamp(),
         });
 
@@ -385,7 +487,7 @@ class GroupService {
           creatorId: creatorId,
           memberIds: [creatorId],
           memberNames: memberNames,
-          currency: normalizedCurrency,
+          currency: resolvedCurrency,
           createdAt: now,
         );
       } catch (e) {
@@ -403,7 +505,7 @@ class GroupService {
       creatorId: creatorId,
       memberIds: [creatorId],
       memberNames: memberNames,
-      currency: normalizedCurrency,
+      currency: resolvedCurrency,
       createdAt: now,
     );
     _inMemoryGroups.insert(0, group);
@@ -1083,6 +1185,9 @@ class GroupService {
 
   void dispose() {
     _inMemoryController?.close();
+    for (final c in _inMemoryDefaultCurrencyControllers.values) {
+      c.close();
+    }
     for (final c in _inMemoryDebtControllers.values) {
       c.close();
     }
@@ -1531,6 +1636,14 @@ class GroupService {
     }
 
     return List.unmodifiable(_inMemoryActivities[groupId] ?? const []);
+  }
+
+  /// Seeds a pre-existing group in in-memory mode (e.g. a legacy group without
+  /// a stored currency field).
+  @visibleForTesting
+  void seedLegacyGroupForTest(Group group) {
+    _inMemoryGroups.insert(0, group);
+    _getInMemoryController().add(List.unmodifiable(_inMemoryGroups));
   }
 
   /// Seeds pre-existing debts, expenses, or payments in in-memory mode without

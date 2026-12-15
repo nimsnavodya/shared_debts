@@ -8,6 +8,7 @@ import '../models/group.dart';
 import '../models/payment.dart';
 import '../models/reminder_settings.dart';
 import '../models/trip_expense.dart';
+import '../utils/currencies.dart';
 import '../utils/formatters.dart';
 import 'group_service.dart';
 
@@ -197,6 +198,7 @@ class ReminderService {
     required List<Payment> payments,
     List<TripExpense> expenses = const [],
     required ReminderSettings settings,
+    String? currency,
     bool requestPermissionIfNeeded = false,
   }) async {
     if (userId.trim().isEmpty || userId == 'guest_user') {
@@ -223,10 +225,12 @@ class ReminderService {
       return true;
     }
 
+    final resolvedCurrency =
+        normalizeCurrencyCode(currency) ?? group.effectiveCurrency;
     final signature = _ScheduledSignature(
       owedAmount: owedAmount,
       intervalDays: settings.intervalDays,
-      currency: group.currency,
+      currency: resolvedCurrency,
     );
 
     if (_scheduledSignatures[group.id] == signature) {
@@ -247,7 +251,7 @@ class ReminderService {
         id: notifId,
         title: 'Payment reminder: ${group.name}',
         body:
-            'You have a remaining unpaid balance of ${formatAmount(owedAmount, currency: group.currency)}.',
+            'You have a remaining unpaid balance of ${formatAmount(owedAmount, currency: resolvedCurrency)}.',
         scheduledAt: scheduledAt,
       );
       _scheduledSignatures[group.id] = signature;
@@ -289,6 +293,7 @@ class ReminderService {
           payments: payments,
           expenses: expenses,
           settings: settings,
+          currency: group.effectiveCurrency,
           requestPermissionIfNeeded: requestPermissionIfNeeded,
         );
         if (!ok) permissionOk = false;

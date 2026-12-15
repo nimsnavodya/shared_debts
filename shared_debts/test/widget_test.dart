@@ -532,11 +532,11 @@ void main() {
     await tester.tap(find.text('Weekend Trip'));
     await tester.pumpAndSettle();
 
-    // Details screen is shown
+    // Details screen is shown with default LKR currency
     expect(find.text('Member Balances'), findsOneWidget);
     expect(find.text('Debts'), findsOneWidget);
     expect(find.text('Gas'), findsOneWidget);
-    expect(find.text('40'), findsOneWidget);
+    expect(find.text('LKR 40'), findsOneWidget);
     expect(find.text('Open'), findsOneWidget);
     expect(find.text('Add debt'), findsWidgets);
 
@@ -546,7 +546,7 @@ void main() {
     expect(find.textContaining('Creator'), findsWidgets);
     expect(find.textContaining('Member 2'), findsWidgets);
     expect(find.text('Suggested payments'), findsOneWidget);
-    expect(find.text('Creator pays Member 2 — 40'), findsOneWidget);
+    expect(find.text('Creator pays Member 2 — LKR 40'), findsOneWidget);
   });
 
   test('Suggested payments minimize transfers for chain debts', () {
@@ -798,7 +798,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Suggested payments'), findsOneWidget);
-    expect(find.text('Nimsara (You) pays Member 2 — 400'), findsOneWidget);
+    expect(find.text('Nimsara (You) pays Member 2 — LKR 400'), findsOneWidget);
     expect(find.text('I paid'), findsOneWidget);
 
     // Tap "I paid" and send partial payment of 150
@@ -809,12 +809,12 @@ void main() {
     await tester.tap(find.text('Send request'));
     await tester.pumpAndSettle();
 
-    // Pending request shown; balance unchanged (still owes 400)
+    // Pending request shown; balance unchanged (still owes LKR 400)
     expect(find.text('Pending requests'), findsOneWidget);
     expect(find.text('Pending'), findsOneWidget);
     expect(find.text('Cancel'), findsOneWidget);
     expect(find.text('Confirm'), findsNothing);
-    expect(find.text('-400'), findsOneWidget);
+    expect(find.text('-LKR 400'), findsOneWidget);
 
     // 2. Recipient ('user_b') views GroupDetailsScreen and confirms
     final recipientAuth = _TestAuthService(
@@ -836,12 +836,12 @@ void main() {
     await tester.tap(find.text('Confirm'));
     await tester.pumpAndSettle();
 
-    // Balance updated to 250 remaining, partial status shown, history recorded
+    // Balance updated to LKR 250 remaining, partial status shown, history recorded
     expect(find.text('Payment history'), findsOneWidget);
     expect(find.text('Confirmed'), findsOneWidget);
-    expect(find.text('-250'), findsOneWidget);
-    expect(find.text('+250'), findsOneWidget);
-    expect(find.text('Partial (250 left)'), findsOneWidget);
+    expect(find.text('-LKR 250'), findsOneWidget);
+    expect(find.text('+LKR 250'), findsOneWidget);
+    expect(find.text('Partial (LKR 250 left)'), findsOneWidget);
   });
 
   test('ReminderService uses 14-day default and avoids duplicates', () async {
@@ -1186,7 +1186,7 @@ void main() {
     // Uncheck Member 3 so only Nimsara (You) and Member 2 share 100
     await tester.tap(find.widgetWithText(CheckboxListTile, 'Member 3'));
     await tester.pumpAndSettle();
-    expect(find.text('Each person pays 50'), findsOneWidget);
+    expect(find.text('Each person pays LKR 50'), findsOneWidget);
 
     await tester.tap(
       find
@@ -1200,9 +1200,9 @@ void main() {
 
     expect(find.text('Lunch'), findsOneWidget);
     expect(find.text('Paid by Nimsara (You) · Split 2 ways'), findsOneWidget);
-    expect(find.text('+50'), findsOneWidget);
-    expect(find.text('-50'), findsOneWidget);
-    expect(find.text('Member 2 pays Nimsara (You) — 50'), findsOneWidget);
+    expect(find.text('+LKR 50'), findsOneWidget);
+    expect(find.text('-LKR 50'), findsOneWidget);
+    expect(find.text('Member 2 pays Nimsara (You) — LKR 50'), findsOneWidget);
   });
 }
 

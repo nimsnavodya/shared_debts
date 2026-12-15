@@ -68,10 +68,12 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
     final currentUserId = _currentUser?.uid;
 
     return StreamBuilder<Group?>(
-      initialData: _groupService.getInitialGroup(widget.group.id) ?? widget.group,
+      initialData:
+          _groupService.getInitialGroup(widget.group.id) ?? widget.group,
       stream: _groupService.streamGroup(widget.group.id),
       builder: (context, groupSnapshot) {
         final group = groupSnapshot.data ?? widget.group;
+        final groupCurrency = group.effectiveCurrency;
         final isTrip = group.kind == GroupKind.trip;
 
         return Scaffold(
@@ -84,7 +86,7 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
                   style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                 ),
                 Text(
-                  '${group.name}${group.hasCurrency ? ' · ${group.currency}' : ''}',
+                  group.name,
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Theme.of(context).colorScheme.outline,
                       ),
@@ -213,6 +215,7 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
                                       context,
                                       group,
                                       timeline[index],
+                                      groupCurrency,
                                     );
                                   },
                                 ),
@@ -336,8 +339,9 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
     BuildContext context,
     Group group,
     GroupActivity activity,
+    String groupCurrency,
   ) {
-    final style = _styleForActivity(context, group, activity);
+    final style = _styleForActivity(context, group, activity, groupCurrency);
     final timeLabel = formatActivityTimestamp(
       activity.createdAt,
       now: widget.now?.call(),
@@ -464,10 +468,11 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
     BuildContext context,
     Group group,
     GroupActivity activity,
+    String groupCurrency,
   ) {
     final actor = _resolveName(group, activity.actorId);
     final amountText = activity.amount != null
-        ? formatAmount(activity.amount!, currency: group.currency)
+        ? formatAmount(activity.amount!, currency: groupCurrency)
         : null;
 
     switch (activity.type) {

@@ -1,26 +1,29 @@
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/group.dart';
+import 'currencies.dart';
 
-/// Formats a numeric amount without trailing ".00" for whole numbers.
-///
-/// When [currency] is provided (e.g. 'USD', 'LKR'), prefixes the amount with
-/// the currency code without converting the numeric value. When [currency] is
-/// null or empty (such as an existing group without a currency set), returns
-/// only the plain formatted number without guessing a currency.
-String formatAmount(double amount, {String? currency}) {
-  final number = amount == amount.roundToDouble()
-      ? amount.toStringAsFixed(0)
-      : amount.toStringAsFixed(2);
-  final code = currency?.trim().toUpperCase();
-  if (code == null || code.isEmpty) {
-    return number;
+/// Formats a plain numeric value without currency prefix (for text inputs).
+String formatPlainNumber(double amount) {
+  if (amount == amount.roundToDouble()) {
+    return amount.toStringAsFixed(0);
   }
+  return amount.toStringAsFixed(2);
+}
+
+/// Formats a numeric amount with the given currency code (default LKR)
+/// without converting the numeric value.
+String formatAmount(double amount, {String? currency = defaultCurrency}) {
+  final number = formatPlainNumber(amount);
+  final code = normalizeCurrencyCode(currency) ?? defaultCurrency;
   return '$code $number';
 }
 
-/// Formats a signed member balance (e.g. '+USD 50', '-USD 50', 'USD 0').
-String formatSignedBalance(double balance, {String? currency}) {
+/// Formats a signed member balance (e.g. '+LKR 50', '-LKR 50', 'LKR 0').
+String formatSignedBalance(
+  double balance, {
+  String? currency = defaultCurrency,
+}) {
   final clean = balance.abs() < 0.00001 ? 0.0 : balance;
   if (clean > 0) {
     return '+${formatAmount(clean, currency: currency)}';
