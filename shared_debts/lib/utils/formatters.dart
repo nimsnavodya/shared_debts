@@ -53,13 +53,6 @@ String formatMemberLabel({
   }
 
   if (currentUser != null && cleanId == currentUser.uid) {
-    if (_isUsableName(currentUser.displayName, cleanId)) {
-      return '${currentUser.displayName!.trim()} (You)';
-    }
-    final storedName = group.memberNames[cleanId];
-    if (_isUsableName(storedName, cleanId)) {
-      return '${storedName!.trim()} (You)';
-    }
     return 'You';
   }
 

@@ -9,6 +9,7 @@ import '../models/trip_expense.dart';
 import '../services/auth_service.dart';
 import '../services/group_service.dart';
 import '../services/reminder_service.dart';
+import '../theme/app_theme.dart';
 import '../utils/currencies.dart';
 import '../utils/formatters.dart';
 import '../widgets/currency_dialogs.dart';
@@ -78,6 +79,11 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
 
   User? get _currentUser => _authService.currentUser;
 
+  bool _isCurrentUser(String? memberId) {
+    final uid = _currentUser?.uid;
+    return uid != null && memberId != null && memberId.trim() == uid;
+  }
+
   Group _activeGroup = const Group(
     id: '',
     name: '',
@@ -92,6 +98,17 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       group: group,
       currentUser: _currentUser,
     );
+  }
+
+  String _formatMemberObjectLabel(String memberId) {
+    return _isCurrentUser(memberId) ? 'you' : _formatMemberLabel(memberId);
+  }
+
+  String _formatNeedsToPaySentence(String payerId, String recipientId) {
+    final payer = _formatMemberLabel(payerId);
+    final recipient = _formatMemberObjectLabel(recipientId);
+    final verb = _isCurrentUser(payerId) ? 'need to pay' : 'needs to pay';
+    return '$payer $verb $recipient';
   }
 
   String _activeCurrency = defaultCurrency;
@@ -134,7 +151,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Failed to update group currency: $e'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppColors.negative,
         ),
       );
     }
@@ -176,42 +193,42 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       return;
     }
 
-    final result = await showDialog<_AddDebtResult>(
+    final savedCount = await showDialog<int>(
       context: context,
+      barrierDismissible: true,
       builder: (_) => _AddDebtDialog(
         members: members,
         currentUserId: _currentUser?.uid,
         formatMemberLabel: _formatMemberLabel,
+        formatMemberObjectLabel: _formatMemberObjectLabel,
+        formatAmount: _formatAmount,
         currency: _activeCurrency,
+        onSave: (result) async {
+          final creatorId = _currentUser?.uid ?? 'guest_user';
+          await _groupService.addDebts(
+            groupId: widget.group.id,
+            creditorId: result.creditorId,
+            debtorIds: result.debtorIds,
+            totalAmount: result.totalAmount,
+            currency: _activeCurrency,
+            note: result.note,
+            creatorId: creatorId,
+          );
+        },
       ),
     );
 
-    if (!mounted || result == null) return;
+    if (!mounted || savedCount == null || savedCount <= 0) return;
 
-    try {
-      final creatorId = _currentUser?.uid ?? 'guest_user';
-      await _groupService.addDebt(
-        groupId: widget.group.id,
-        debtorId: result.debtorId,
-        creditorId: result.creditorId,
-        amount: result.amount,
-        note: result.note,
-        creatorId: creatorId,
-      );
-
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Debt added successfully')),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to add debt: $e'),
-          backgroundColor: Colors.red,
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          savedCount == 1
+              ? 'Debt added successfully'
+              : '$savedCount debts added successfully',
         ),
-      );
-    }
+      ),
+    );
   }
 
   Future<void> _openAddExpenseDialog() async {
@@ -253,7 +270,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Failed to add expense: $e'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppColors.negative,
         ),
       );
     }
@@ -265,7 +282,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('You must be signed in to invite'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppColors.negative,
         ),
       );
       return;
@@ -284,6 +301,10 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
           content: SelectableText(token),
           actions: [
             TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Close'),
+            ),
+            FilledButton(
               onPressed: () {
                 Clipboard.setData(ClipboardData(text: token));
                 Navigator.of(context).pop();
@@ -293,10 +314,6 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
               },
               child: const Text('Copy'),
             ),
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Close'),
-            ),
           ],
         ),
       );
@@ -305,7 +322,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Failed to create invitation: $e'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppColors.negative,
         ),
       );
     }
@@ -325,6 +342,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         final isTrip = group.kind == GroupKind.trip;
 
         return Scaffold(
+          backgroundColor: AppColors.background,
           appBar: AppBar(
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -332,17 +350,21 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                 Text(
                   group.name,
                   style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.ink,
+                    letterSpacing: -0.3,
                   ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
                 Text(
                   '${isTrip ? 'Trip' : 'Shared group'} · ${group.memberCount} ${group.memberCount == 1 ? 'member' : 'members'}',
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Theme.of(context).colorScheme.outline,
-                      ),
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.muted,
+                    fontWeight: FontWeight.w400,
+                  ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -369,6 +391,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
           ),
           floatingActionButton: FloatingActionButton.extended(
             onPressed: _openAddDebtDialog,
+            backgroundColor: AppColors.ink,
+            foregroundColor: Colors.white,
             icon: const Icon(Icons.add),
             label: const Text('Add debt'),
           ),
@@ -381,38 +405,51 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                       !snapshot.hasData;
 
               if (isWaiting) {
-                return const Center(child: CircularProgressIndicator());
+                return const Center(
+                  child: CircularProgressIndicator(color: AppColors.ink),
+                );
               }
 
               if (snapshot.hasError) {
                 return Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.error_outline,
-                          size: 56,
-                          color: Colors.red,
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          'Failed to load debts',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          '${snapshot.error}',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(color: Colors.black54),
-                        ),
-                        const SizedBox(height: 16),
-                        FilledButton.tonal(
-                          onPressed: () => setState(() {}),
-                          child: const Text('Retry'),
-                        ),
-                      ],
+                    child: Container(
+                      padding: const EdgeInsets.all(24),
+                      decoration: AppColors.cardDecoration(radius: 20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.error_outline,
+                            size: 44,
+                            color: AppColors.negative,
+                          ),
+                          const SizedBox(height: 14),
+                          const Text(
+                            'Failed to load debts',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.ink,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            '${snapshot.error}',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                          FilledButton(
+                            onPressed: () => setState(() {}),
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 );
@@ -479,7 +516,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                           // -----------------------------------------------------------
                           SliverToBoxAdapter(
                             child: Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
@@ -490,17 +527,16 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                                       crossAxisAlignment:
                                           WrapCrossAlignment.center,
                                       spacing: 8,
-                                      runSpacing: 6,
+                                      runSpacing: 8,
                                       children: [
-                                        Text(
+                                        const Text(
                                           'Member Balances',
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .titleSmall
-                                              ?.copyWith(
-                                                fontSize: 15,
-                                                fontWeight: FontWeight.w700,
-                                              ),
+                                          style: TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppColors.ink,
+                                            letterSpacing: -0.2,
+                                          ),
                                         ),
                                         Row(
                                           mainAxisSize: MainAxisSize.min,
@@ -511,13 +547,19 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                                                 group,
                                               ),
                                               style: OutlinedButton.styleFrom(
+                                                backgroundColor:
+                                                    AppColors.surface,
+                                                foregroundColor: AppColors.ink,
+                                                side: const BorderSide(
+                                                  color: AppColors.border,
+                                                ),
                                                 visualDensity:
                                                     VisualDensity.compact,
                                                 padding:
                                                     const EdgeInsets.symmetric(
-                                                  horizontal: 10,
+                                                  horizontal: 11,
                                                 ),
-                                                minimumSize: const Size(0, 32),
+                                                minimumSize: const Size(0, 34),
                                                 textStyle: const TextStyle(
                                                   fontSize: 12.5,
                                                   fontWeight: FontWeight.w600,
@@ -525,24 +567,25 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                                               ),
                                               icon: const Icon(
                                                 Icons.currency_exchange,
-                                                size: 15,
+                                                size: 14,
                                               ),
-                                              label: Text(
-                                                'Currency ($groupCurrency)',
-                                              ),
+                                              label: Text(groupCurrency),
                                             ),
                                             const SizedBox(width: 6),
                                             FilledButton.tonalIcon(
                                               onPressed: () =>
                                                   _openActivityHistory(group),
                                               style: FilledButton.styleFrom(
+                                                backgroundColor:
+                                                    AppColors.subtleSurface,
+                                                foregroundColor: AppColors.ink,
                                                 visualDensity:
                                                     VisualDensity.compact,
                                                 padding:
                                                     const EdgeInsets.symmetric(
-                                                  horizontal: 10,
+                                                  horizontal: 11,
                                                 ),
-                                                minimumSize: const Size(0, 32),
+                                                minimumSize: const Size(0, 34),
                                                 textStyle: const TextStyle(
                                                   fontSize: 12.5,
                                                   fontWeight: FontWeight.w600,
@@ -559,43 +602,32 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                                       ],
                                     ),
                                   ),
-                                  const SizedBox(height: 6),
-                                  Card(
-                                    elevation: 0,
-                                    margin: EdgeInsets.zero,
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .surfaceContainerHighest
-                                        .withValues(alpha: 0.45),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12),
-                                      side: BorderSide(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .outlineVariant
-                                            .withValues(alpha: 0.5),
-                                      ),
+                                  const SizedBox(height: 8),
+                                  Container(
+                                    decoration:
+                                        AppColors.cardDecoration(radius: 18),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 6,
                                     ),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 14,
-                                        vertical: 4,
-                                      ),
-                                      child: Column(
-                                        children: [
-                                          for (int i = 0;
-                                              i < group.memberIds.length;
-                                              i++) ...[
-                                            if (i > 0) const Divider(height: 1),
-                                            _buildMemberBalanceRow(
-                                              memberId: group.memberIds[i],
-                                              balance: balances[
-                                                      group.memberIds[i]] ??
-                                                  0.0,
+                                    child: Column(
+                                      children: [
+                                        for (int i = 0;
+                                            i < group.memberIds.length;
+                                            i++) ...[
+                                          if (i > 0)
+                                            const Divider(
+                                              height: 1,
+                                              color: AppColors.divider,
                                             ),
-                                          ],
+                                          _buildMemberBalanceRow(
+                                            memberId: group.memberIds[i],
+                                            balance: balances[
+                                                    group.memberIds[i]] ??
+                                                0.0,
+                                          ),
                                         ],
-                                      ),
+                                      ],
                                     ),
                                   ),
                                 ],
@@ -608,74 +640,65 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                   // -----------------------------------------------------------
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
+                          const Text(
                             'Suggested payments',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleSmall
-                                ?.copyWith(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.ink,
+                              letterSpacing: -0.2,
+                            ),
                           ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 8),
                           if (suggestions.isEmpty)
-                            Card(
-                              elevation: 0,
-                              margin: EdgeInsets.zero,
-                              color: Colors.green.shade50,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                                side: BorderSide(color: Colors.green.shade200),
+                            Container(
+                              decoration: AppColors.cardDecoration(
+                                radius: 16,
+                                color: AppColors.surface,
+                                borderColor: AppColors.border,
                               ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 10,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      Icons.check_circle_outline,
-                                      color: Colors.green.shade700,
-                                      size: 18,
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              child: const Row(
+                                children: [
+                                  Icon(
+                                    Icons.check_circle_outline,
+                                    color: AppColors.positive,
+                                    size: 18,
+                                  ),
+                                  SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
                                       'Everyone is settled up',
                                       style: TextStyle(
-                                        color: Colors.green.shade800,
+                                        color: AppColors.ink,
                                         fontWeight: FontWeight.w600,
                                         fontSize: 13.5,
                                       ),
                                     ),
-                                  ],
-                                ),
+                                  ),
+                                ],
                               ),
                             )
                           else
-                            Card(
-                              elevation: 0,
-                              margin: EdgeInsets.zero,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10),
-                                side: BorderSide(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .outlineVariant
-                                      .withValues(alpha: 0.5),
-                                ),
-                              ),
+                            Container(
+                              decoration: AppColors.cardDecoration(radius: 16),
                               child: Column(
                                 children: [
                                   for (int i = 0;
                                       i < suggestions.length;
                                       i++) ...[
-                                    if (i > 0) const Divider(height: 1),
+                                    if (i > 0)
+                                      const Divider(
+                                        height: 1,
+                                        color: AppColors.divider,
+                                      ),
                                     _buildSuggestedPaymentRow(suggestions[i]),
                                   ],
                                 ],
@@ -692,21 +715,20 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                   if (pendingPayments.isNotEmpty)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
+                            const Text(
                               'Pending requests',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w700,
-                                  ),
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.ink,
+                                letterSpacing: -0.2,
+                              ),
                             ),
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 8),
                             Column(
                               children: pendingPayments
                                   .map(_buildPendingPaymentCard)
@@ -723,63 +745,60 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                   if (isTrip)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Text(
-                                  'Trip expenses',
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .titleSmall
-                                      ?.copyWith(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                ),
-                                FilledButton.tonalIcon(
-                                  onPressed: _openAddExpenseDialog,
-                                  style: FilledButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                    ),
-                                    minimumSize: const Size(0, 32),
-                                    textStyle: const TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  icon: const Icon(Icons.add, size: 16),
-                                  label: const Text('Add expense'),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 6),
-                            if (expenses.isEmpty)
-                              Card(
-                                elevation: 0,
-                                margin: EdgeInsets.zero,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                  side: BorderSide(
-                                    color: Theme.of(context)
-                                        .colorScheme
-                                        .outlineVariant
-                                        .withValues(alpha: 0.5),
-                                  ),
-                                ),
-                                child: const Padding(
-                                  padding: EdgeInsets.all(12),
-                                  child: Text(
-                                    'No trip expenses yet. Tap "Add expense" to split a cost equally.',
+                            SizedBox(
+                              width: double.infinity,
+                              child: Wrap(
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  const Text(
+                                    'Trip expenses',
                                     style: TextStyle(
-                                      fontSize: 13,
-                                      color: Colors.black54,
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.ink,
+                                      letterSpacing: -0.2,
                                     ),
+                                  ),
+                                  FilledButton.icon(
+                                    onPressed: _openAddExpenseDialog,
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: AppColors.ink,
+                                      foregroundColor: Colors.white,
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                      ),
+                                      minimumSize: const Size(0, 34),
+                                      textStyle: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    icon: const Icon(Icons.add, size: 15),
+                                    label: const Text('Add expense'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            if (expenses.isEmpty)
+                              Container(
+                                width: double.infinity,
+                                decoration:
+                                    AppColors.cardDecoration(radius: 16),
+                                padding: const EdgeInsets.all(14),
+                                child: const Text(
+                                  'No trip expenses yet. Tap "Add expense" to split a cost equally.',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: AppColors.muted,
                                   ),
                                 ),
                               )
@@ -799,27 +818,25 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                   // -----------------------------------------------------------
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(
+                          const Text(
                             'Debts',
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleSmall
-                                ?.copyWith(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.ink,
+                              letterSpacing: -0.2,
+                            ),
                           ),
                           Text(
                             '${debts.length} total',
-                            style:
-                                Theme.of(context).textTheme.bodySmall?.copyWith(
-                                      color:
-                                          Theme.of(context).colorScheme.outline,
-                                    ),
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: AppColors.muted,
+                            ),
                           ),
                         ],
                       ),
@@ -831,28 +848,50 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                       hasScrollBody: false,
                       child: Center(
                         child: Padding(
-                          padding: const EdgeInsets.all(24),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.receipt_long_outlined,
-                                size: 56,
-                                color: Theme.of(context).colorScheme.outline,
-                              ),
-                              const SizedBox(height: 16),
-                              Text(
-                                'No debts recorded yet',
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                              const SizedBox(height: 8),
-                              const Text(
-                                'Tap "Add debt" below to record money owed between members.',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(color: Colors.black54),
-                              ),
-                              const SizedBox(height: 80),
-                            ],
+                          padding: const EdgeInsets.fromLTRB(24, 16, 24, 96),
+                          child: Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 24,
+                              vertical: 28,
+                            ),
+                            decoration: AppColors.cardDecoration(radius: 20),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 48,
+                                  height: 48,
+                                  decoration: BoxDecoration(
+                                    color: AppColors.subtleSurface,
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: const Icon(
+                                    Icons.receipt_long_outlined,
+                                    size: 24,
+                                    color: AppColors.ink,
+                                  ),
+                                ),
+                                const SizedBox(height: 14),
+                                const Text(
+                                  'No debts recorded yet',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.ink,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                const Text(
+                                  'Tap "Add debt" below to record who needs to pay whom.',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    color: AppColors.muted,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
@@ -884,21 +923,20 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                   if (historyPayments.isNotEmpty)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 96),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
+                            const Text(
                               'Payment history',
-                              style: Theme.of(context)
-                                  .textTheme
-                                  .titleSmall
-                                  ?.copyWith(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w700,
-                                  ),
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.ink,
+                                letterSpacing: -0.2,
+                              ),
                             ),
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 8),
                             Column(
                               children: historyPayments
                                   .map(_buildPaymentHistoryCard)
@@ -928,46 +966,73 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     final clean = (balance.abs() < 0.00001) ? 0.0 : balance;
     final isPositive = clean > 0;
     final isNegative = clean < 0;
+    final isCurrentUser = _isCurrentUser(memberId);
+    final label = _formatMemberLabel(memberId);
 
     final Color statusColor;
-    final String balanceLabel;
+    final String? actionVerb;
+    final String trailingText;
 
     if (isPositive) {
-      statusColor = Colors.green.shade700;
-      balanceLabel = 'Is owed ${_formatAmount(clean)}';
+      statusColor = AppColors.positive;
+      actionVerb = 'will receive';
+      trailingText = _formatAmount(clean);
     } else if (isNegative) {
-      statusColor = Colors.red.shade700;
-      balanceLabel = 'Owes ${_formatAmount(clean.abs())}';
+      statusColor = AppColors.negative;
+      actionVerb = isCurrentUser ? 'need to pay' : 'needs to pay';
+      trailingText = _formatAmount(clean.abs());
     } else {
-      statusColor = Colors.grey.shade600;
-      balanceLabel = 'Settled up';
+      statusColor = AppColors.muted;
+      actionVerb = null;
+      trailingText = 'Settled up';
     }
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              _formatMemberLabel(memberId),
-              style: const TextStyle(
-                fontWeight: FontWeight.w500,
-                fontSize: 14,
+    final semanticLabel = actionVerb != null
+        ? '$label $actionVerb $trailingText'
+        : '$label, $trailingText';
+
+    return Semantics(
+      container: true,
+      label: semanticLabel,
+      child: ExcludeSemantics(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text.rich(
+                  TextSpan(
+                    style: const TextStyle(
+                      fontSize: 14,
+                      color: AppColors.muted,
+                    ),
+                    children: [
+                      TextSpan(
+                        text: label,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.ink,
+                        ),
+                      ),
+                      if (actionVerb != null) TextSpan(text: ' $actionVerb'),
+                    ],
+                  ),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+              const SizedBox(width: 12),
+              Text(
+                trailingText,
+                style: TextStyle(
+                  color: statusColor,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13.5,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 12),
-          Text(
-            balanceLabel,
-            style: TextStyle(
-              color: statusColor,
-              fontWeight: FontWeight.w600,
-              fontSize: 13.5,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -1002,7 +1067,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Failed to send payment request: $e'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppColors.negative,
         ),
       );
     }
@@ -1026,7 +1091,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Failed to confirm payment: $e'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppColors.negative,
         ),
       );
     }
@@ -1050,7 +1115,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Failed to cancel payment: $e'),
-          backgroundColor: Colors.red,
+          backgroundColor: AppColors.negative,
         ),
       );
     }
@@ -1064,7 +1129,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       context: context,
       showDragHandle: true,
       builder: (ctx) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1072,9 +1137,11 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
             children: [
               Text(
                 title,
-                style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.ink,
+                ),
               ),
               const SizedBox(height: 12),
               for (final (label, value) in rows)
@@ -1087,9 +1154,9 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                         width: 108,
                         child: Text(
                           label,
-                          style: TextStyle(
+                          style: const TextStyle(
                             fontSize: 13,
-                            color: Colors.grey.shade600,
+                            color: AppColors.muted,
                           ),
                         ),
                       ),
@@ -1099,6 +1166,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                           style: const TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w500,
+                            color: AppColors.ink,
                           ),
                         ),
                       ),
@@ -1112,21 +1180,10 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     );
   }
 
-  String _formatExpenseMemberLabel(String memberId) {
-    final currentUid = _currentUser?.uid;
-    if (currentUid != null &&
-        currentUid.isNotEmpty &&
-        memberId.trim() == currentUid) {
-      return 'You';
-    }
-    return _formatMemberLabel(memberId);
-  }
-
   void _showExpenseDetails(TripExpense expense) {
-    final payer = _formatExpenseMemberLabel(expense.paidById);
+    final payer = _formatMemberLabel(expense.paidById);
     final sharesText = expense.shares.entries
-        .map((e) =>
-            '${_formatExpenseMemberLabel(e.key)}: ${_formatAmount(e.value)}')
+        .map((e) => '${_formatMemberLabel(e.key)}: ${_formatAmount(e.value)}')
         .join('\n');
     final rows = <(String, String)>[
       ('Amount', _formatAmount(expense.amount)),
@@ -1145,10 +1202,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
   }
 
   void _showDebtDetails(Debt debt, double remaining, String statusLabel) {
-    final debtor = _formatMemberLabel(debt.debtorId);
-    final creditor = _formatMemberLabel(debt.creditorId);
     final rows = <(String, String)>[
-      ('Who owes', '$debtor owes $creditor'),
+      ('Who pays', _formatNeedsToPaySentence(debt.debtorId, debt.creditorId)),
       ('Amount', _formatAmount(debt.amount)),
       if (remaining > 0.005 && remaining < debt.amount - 0.005)
         ('Remaining', _formatAmount(remaining)),
@@ -1181,84 +1236,89 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
   }
 
   Widget _buildExpenseCard(TripExpense expense) {
-    final payer = _formatExpenseMemberLabel(expense.paidById);
+    final payer = _formatMemberObjectLabel(expense.paidById);
     final sharesText = expense.shares.entries
-        .map((e) =>
-            '${_formatExpenseMemberLabel(e.key)}: ${_formatAmount(e.value)}')
+        .map((e) => '${_formatMemberLabel(e.key)}: ${_formatAmount(e.value)}')
         .join(' · ');
 
-    return Card(
-      elevation: 0,
-      margin: const EdgeInsets.only(bottom: 6),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(
-          color: Theme.of(context)
-              .colorScheme
-              .outlineVariant
-              .withValues(alpha: 0.5),
-        ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: () => _showExpenseDetails(expense),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        decoration: AppColors.cardDecoration(radius: 16),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => _showExpenseDetails(expense),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: Text(
-                      expense.title,
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          expense.title,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 14.5,
+                            color: AppColors.ink,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        _formatAmount(expense.amount),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14.5,
+                          color: AppColors.ink,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    'Paid by $payer · Split ${expense.participantIds.length} ways',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.muted,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (sharesText.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      sharesText,
                       style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14,
+                        fontSize: 12,
+                        color: AppColors.muted,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                  if (expense.note != null &&
+                      expense.note!.trim().isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      expense.note!.trim(),
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.muted,
+                        fontStyle: FontStyle.italic,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    _formatAmount(expense.amount),
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 14,
-                    ),
-                  ),
+                  ],
                 ],
               ),
-              const SizedBox(height: 2),
-              Text(
-                'Paid by $payer · Split ${expense.participantIds.length} ways',
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              if (sharesText.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(
-                  sharesText,
-                  style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-              if (expense.note != null && expense.note!.trim().isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(
-                  expense.note!.trim(),
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Colors.grey.shade600,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ],
+            ),
           ),
         ),
       ),
@@ -1266,34 +1326,41 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
   }
 
   Widget _buildSuggestedPaymentRow(SuggestedPayment suggestion) {
-    final payer = _formatMemberLabel(suggestion.payerId);
-    final recipient = _formatMemberLabel(suggestion.recipientId);
     final amountText = _formatAmount(suggestion.amount);
-    final isCurrentUserPayer = _currentUser?.uid == suggestion.payerId;
+    final isCurrentUserPayer = _isCurrentUser(suggestion.payerId);
+    final summaryText =
+        '${_formatNeedsToPaySentence(suggestion.payerId, suggestion.recipientId)} — $amountText';
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: Row(
         children: [
           Expanded(
             child: Text(
-              '$payer pays $recipient — $amountText',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                    fontWeight: FontWeight.w500,
-                    fontSize: 13.5,
-                  ),
-              maxLines: 2,
+              summaryText,
+              style: const TextStyle(
+                fontWeight: FontWeight.w500,
+                fontSize: 13.5,
+                color: AppColors.ink,
+              ),
+              maxLines: 3,
               overflow: TextOverflow.ellipsis,
             ),
           ),
           if (isCurrentUserPayer) ...[
             const SizedBox(width: 8),
-            FilledButton.tonal(
+            FilledButton(
               onPressed: () => _openRequestPaymentDialog(suggestion),
               style: FilledButton.styleFrom(
+                backgroundColor: AppColors.ink,
+                foregroundColor: Colors.white,
                 visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 13),
                 minimumSize: const Size(0, 32),
+                textStyle: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               child: const Text('I paid'),
             ),
@@ -1311,16 +1378,15 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     final isRecipient = uid == payment.recipientId;
     final isPayer = uid == payment.payerId;
 
-    return Card(
-      elevation: 0,
-      margin: const EdgeInsets.only(bottom: 6),
-      color: Colors.amber.shade50,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(color: Colors.amber.shade200),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        decoration: AppColors.cardDecoration(
+          radius: 16,
+          color: AppColors.surface,
+          borderColor: AppColors.warningBorder,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1332,6 +1398,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                     style: const TextStyle(
                       fontWeight: FontWeight.w600,
                       fontSize: 13.5,
+                      color: AppColors.ink,
                     ),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
@@ -1339,34 +1406,37 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                 ),
                 const SizedBox(width: 8),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: Colors.amber.shade100,
-                    borderRadius: BorderRadius.circular(4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
                   ),
-                  child: Text(
+                  decoration: BoxDecoration(
+                    color: AppColors.warningSoft,
+                    border: Border.all(color: AppColors.warningBorder),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Text(
                     'Pending',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
-                      color: Colors.amber.shade900,
+                      color: AppColors.warning,
                     ),
                   ),
                 ),
               ],
             ),
             if (payment.note != null && payment.note!.trim().isNotEmpty) ...[
-              const SizedBox(height: 3),
+              const SizedBox(height: 4),
               Text(
                 payment.note!.trim(),
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                style: const TextStyle(fontSize: 12, color: AppColors.muted),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
             ],
             if (isRecipient || isPayer) ...[
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
@@ -1382,6 +1452,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                     FilledButton(
                       onPressed: () => _confirmPayment(payment),
                       style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.ink,
+                        foregroundColor: Colors.white,
                         visualDensity: VisualDensity.compact,
                         minimumSize: const Size(0, 32),
                         padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -1402,89 +1474,92 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     final recipient = _formatMemberLabel(payment.recipientId);
     final amountText = _formatAmount(payment.amount);
     final isConfirmed = payment.isConfirmed;
-    final badgeBg = isConfirmed ? Colors.green.shade50 : Colors.grey.shade100;
+    final badgeBg =
+        isConfirmed ? AppColors.positiveSoft : AppColors.subtleSurface;
     final badgeBorder =
-        isConfirmed ? Colors.green.shade200 : Colors.grey.shade300;
-    final badgeTextColor =
-        isConfirmed ? Colors.green.shade800 : Colors.grey.shade700;
+        isConfirmed ? AppColors.positiveBorder : AppColors.border;
+    final badgeTextColor = isConfirmed ? AppColors.positive : AppColors.muted;
 
-    return Card(
-      elevation: 0,
-      margin: const EdgeInsets.only(bottom: 6),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(
-          color: Theme.of(context)
-              .colorScheme
-              .outlineVariant
-              .withValues(alpha: 0.5),
-        ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: () => _showPaymentDetails(payment),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '$payer paid $recipient',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w500,
-                        fontSize: 13.5,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (payment.note != null && payment.note!.trim().isNotEmpty)
-                      Text(
-                        payment.note!.trim(),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey.shade600,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        decoration: AppColors.cardDecoration(radius: 16),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => _showPaymentDetails(payment),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              child: Row(
                 children: [
-                  Text(
-                    amountText,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13.5,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '$payer paid $recipient',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13.5,
+                            color: AppColors.ink,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (payment.note != null &&
+                            payment.note!.trim().isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            payment.note!.trim(),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 2),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: badgeBg,
-                      border: Border.all(color: badgeBorder),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      isConfirmed ? 'Confirmed' : 'Cancelled',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
-                        color: badgeTextColor,
+                  const SizedBox(width: 10),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        amountText,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13.5,
+                          color: AppColors.ink,
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 3),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: badgeBg,
+                          border: Border.all(color: badgeBorder),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          isConfirmed ? 'Confirmed' : 'Cancelled',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: badgeTextColor,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -1493,7 +1568,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
 
   Widget _buildDebtCard(Debt debt, double remaining, bool allSettled) {
     final debtor = _formatMemberLabel(debt.debtorId);
-    final creditor = _formatMemberLabel(debt.creditorId);
+    final creditor = _formatMemberObjectLabel(debt.creditorId);
+    final isDebtorCurrentUser = _isCurrentUser(debt.debtorId);
     final bool isSettled = allSettled || remaining <= 0.005;
     final bool isPartial = !isSettled && remaining < debt.amount - 0.005;
 
@@ -1504,115 +1580,125 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
 
     if (isSettled) {
       statusLabel = 'Settled';
-      statusBg = Colors.green.shade50;
-      statusBorder = Colors.green.shade200;
-      statusTextColor = Colors.green.shade800;
+      statusBg = AppColors.positiveSoft;
+      statusBorder = AppColors.positiveBorder;
+      statusTextColor = AppColors.positive;
     } else if (isPartial) {
       statusLabel = 'Partial (${_formatAmount(remaining)} left)';
-      statusBg = Colors.blue.shade50;
-      statusBorder = Colors.blue.shade200;
-      statusTextColor = Colors.blue.shade800;
+      statusBg = AppColors.subtleSurface;
+      statusBorder = AppColors.border;
+      statusTextColor = AppColors.ink;
     } else {
       statusLabel = 'Open';
-      statusBg = Colors.orange.shade50;
-      statusBorder = Colors.orange.shade200;
-      statusTextColor = Colors.orange.shade800;
+      statusBg = AppColors.subtleSurface;
+      statusBorder = AppColors.border;
+      statusTextColor = AppColors.muted;
     }
 
-    return Card(
-      elevation: 0,
-      margin: const EdgeInsets.only(bottom: 6),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
-        side: BorderSide(
-          color: Theme.of(context)
-              .colorScheme
-              .outlineVariant
-              .withValues(alpha: 0.5),
-        ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: () => _showDebtDetails(debt, remaining, statusLabel),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text.rich(
-                      TextSpan(
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                              color: Colors.black87,
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Container(
+        decoration: AppColors.cardDecoration(radius: 16),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () => _showDebtDetails(debt, remaining, statusLabel),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text.rich(
+                          TextSpan(
+                            style: const TextStyle(
+                              color: AppColors.muted,
                               fontSize: 14,
                             ),
-                        children: [
-                          TextSpan(
-                            text: debtor,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
+                            children: [
+                              TextSpan(
+                                text: debtor,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.ink,
+                                ),
+                              ),
+                              TextSpan(
+                                text: isDebtorCurrentUser
+                                    ? ' need to pay '
+                                    : ' needs to pay ',
+                              ),
+                              TextSpan(
+                                text: creditor,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.ink,
+                                ),
+                              ),
+                            ],
                           ),
-                          const TextSpan(text: ' owes '),
-                          TextSpan(
-                            text: creditor,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (debt.note != null &&
+                            debt.note!.trim().isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            debt.note!.trim(),
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ],
-                      ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (debt.note != null && debt.note!.trim().isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        debt.note!.trim(),
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey.shade600,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    _formatAmount(debt.amount),
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 14,
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 2),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: statusBg,
-                      border: Border.all(color: statusBorder),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      statusLabel,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                        color: statusTextColor,
+                  const SizedBox(width: 10),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _formatAmount(debt.amount),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14.5,
+                          color: AppColors.ink,
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 3),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: statusBg,
+                          border: Border.all(color: statusBorder),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          statusLabel,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            color: statusTextColor,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -1622,15 +1708,15 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
 
 class _AddDebtResult {
   const _AddDebtResult({
-    required this.debtorId,
     required this.creditorId,
-    required this.amount,
+    required this.debtorIds,
+    required this.totalAmount,
     this.note,
   });
 
-  final String debtorId;
   final String creditorId;
-  final double amount;
+  final List<String> debtorIds;
+  final double totalAmount;
   final String? note;
 }
 
@@ -1639,12 +1725,18 @@ class _AddDebtDialog extends StatefulWidget {
     required this.members,
     required this.currentUserId,
     required this.formatMemberLabel,
+    required this.formatMemberObjectLabel,
+    required this.formatAmount,
+    required this.onSave,
     this.currency,
   });
 
   final List<String> members;
   final String? currentUserId;
   final String Function(String) formatMemberLabel;
+  final String Function(String) formatMemberObjectLabel;
+  final String Function(double) formatAmount;
+  final Future<void> Function(_AddDebtResult result) onSave;
   final String? currency;
 
   @override
@@ -1656,26 +1748,29 @@ class _AddDebtDialogState extends State<_AddDebtDialog> {
   final _amountController = TextEditingController();
   final _noteController = TextEditingController();
 
-  late String _selectedDebtor;
-  late String _selectedCreditor;
+  late String _paidById;
+  late final Set<String> _selectedDebtorIds;
+  String? _debtorsError;
+  String? _saveError;
+  bool _isSaving = false;
+
+  List<String> get _eligibleDebtors =>
+      widget.members.where((id) => id != _paidById).toList();
+
+  List<String> get _orderedSelectedDebtors => _eligibleDebtors
+      .where((id) => _selectedDebtorIds.contains(id))
+      .toList();
 
   @override
   void initState() {
     super.initState();
-    // Default debtor to current user if present, else first member
-    if (widget.currentUserId != null &&
-        widget.members.contains(widget.currentUserId)) {
-      _selectedDebtor = widget.currentUserId!;
-      _selectedCreditor = widget.members.firstWhere(
-        (id) => id != widget.currentUserId,
-        orElse: () => widget.members.last,
-      );
-    } else {
-      _selectedDebtor = widget.members.first;
-      _selectedCreditor = widget.members.length > 1
-          ? widget.members[1]
-          : widget.members.first;
-    }
+    // Default "Who paid?" to the signed-in user when present, else first member
+    _paidById = (widget.currentUserId != null &&
+            widget.members.contains(widget.currentUserId))
+        ? widget.currentUserId!
+        : widget.members.first;
+    // Select all other group members by default (never the payer)
+    _selectedDebtorIds = Set<String>.from(_eligibleDebtors);
   }
 
   @override
@@ -1685,166 +1780,428 @@ class _AddDebtDialogState extends State<_AddDebtDialog> {
     super.dispose();
   }
 
-  void _submit() {
-    if (!_formKey.currentState!.validate()) return;
+  void _handlePayerChanged(String? newPayerId) {
+    if (newPayerId == null || newPayerId == _paidById) return;
+    setState(() {
+      _paidById = newPayerId;
+      // Ensure the payer can never remain selected as someone who pays them back
+      _selectedDebtorIds.remove(newPayerId);
+      // In a 2-member group, automatically select the only remaining member
+      final eligible = _eligibleDebtors;
+      if (eligible.length == 1) {
+        _selectedDebtorIds.add(eligible.first);
+      }
+      if (_selectedDebtorIds.isNotEmpty) {
+        _debtorsError = null;
+      }
+      _saveError = null;
+    });
+  }
+
+  ({String summary, String? breakdown, String direction})? _buildSplitPreview() {
+    final orderedDebtors = _orderedSelectedDebtors;
+    if (orderedDebtors.isEmpty) return null;
+
+    final parsed = double.tryParse(_amountController.text.trim());
+    if (parsed == null || parsed <= 0) return null;
+
+    final Map<String, double> shares;
+    try {
+      shares = Debt.calculateEqualSplit(
+        totalAmount: parsed,
+        debtorIds: orderedDebtors,
+        currency: widget.currency,
+      );
+    } on ArgumentError {
+      return null;
+    }
+
+    final count = orderedDebtors.length;
+    final memberWord = count == 1 ? 'member' : 'members';
+    final totalText = widget.formatAmount(parsed);
+    final uniqueAmounts = shares.values.toSet().toList()..sort();
+    final payerObject = widget.formatMemberObjectLabel(_paidById);
+
+    final String summary;
+    final String? breakdown;
+    if (uniqueAmounts.length == 1) {
+      final eachText = widget.formatAmount(uniqueAmounts.first);
+      summary = '$count $memberWord · $totalText total · $eachText each.';
+      breakdown = null;
+    } else {
+      final minText = widget.formatAmount(uniqueAmounts.first);
+      final maxText = widget.formatAmount(uniqueAmounts.last);
+      summary = '$count $memberWord · $totalText total · $minText–$maxText each.';
+      breakdown = orderedDebtors
+          .map(
+            (id) =>
+                '${widget.formatMemberLabel(id)}: ${widget.formatAmount(shares[id]!)}',
+          )
+          .join(' · ');
+    }
+
+    final String direction;
+    if (count == 1) {
+      final debtorId = orderedDebtors.first;
+      final debtorLabel = widget.formatMemberLabel(debtorId);
+      final isDebtorYou =
+          widget.currentUserId != null && debtorId == widget.currentUserId;
+      direction =
+          '$debtorLabel ${isDebtorYou ? 'need to pay' : 'needs to pay'} $payerObject $totalText';
+    } else {
+      direction = 'Payable to $payerObject';
+    }
+
+    return (summary: summary, breakdown: breakdown, direction: direction);
+  }
+
+  Future<void> _submit() async {
+    if (_isSaving) return;
+
+    final orderedDebtors = _orderedSelectedDebtors;
+    final formValid = _formKey.currentState!.validate();
+    if (orderedDebtors.isEmpty) {
+      setState(() {
+        _debtorsError = 'Select at least one member to pay back';
+      });
+      return;
+    }
+    setState(() {
+      _debtorsError = null;
+      _saveError = null;
+    });
+    if (!formValid) return;
 
     final parsedAmount = double.tryParse(_amountController.text.trim());
     if (parsedAmount == null || parsedAmount <= 0) return;
 
     final note = _noteController.text.trim();
-
-    Navigator.pop(
-      context,
-      _AddDebtResult(
-        debtorId: _selectedDebtor,
-        creditorId: _selectedCreditor,
-        amount: parsedAmount,
-        note: note.isNotEmpty ? note : null,
-      ),
+    final result = _AddDebtResult(
+      creditorId: _paidById,
+      debtorIds: orderedDebtors,
+      totalAmount: parsedAmount,
+      note: note.isNotEmpty ? note : null,
     );
+
+    setState(() {
+      _isSaving = true;
+      _saveError = null;
+    });
+
+    try {
+      await widget.onSave(result);
+      if (!mounted) return;
+      Navigator.pop(context, orderedDebtors.length);
+    } catch (e) {
+      if (!mounted) return;
+      final cleanMsg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+      setState(() {
+        _isSaving = false;
+        _saveError = cleanMsg.isNotEmpty
+            ? 'Could not save debt: $cleanMsg'
+            : 'Could not save debt. Please try again.';
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Add debt'),
-      content: SingleChildScrollView(
-        child: Form(
-          key: _formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Debtor dropdown
-              const Text(
-                'Who owes money?',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-              ),
-              const SizedBox(height: 6),
-              DropdownButtonFormField<String>(
-                initialValue: _selectedDebtor,
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  contentPadding: EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
+    final eligibleDebtors = _eligibleDebtors;
+    final preview = _buildSplitPreview();
+    final minorUnits = currencyMinorUnits(widget.currency);
+
+    return PopScope(
+      canPop: !_isSaving,
+      child: AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        title: const Text('Add debt'),
+        content: SingleChildScrollView(
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 1. Choose who paid
+                const Text(
+                  'Who paid?',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<String>(
+                  initialValue: _paidById,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                  ),
+                  items: widget.members.map((id) {
+                    return DropdownMenuItem<String>(
+                      value: id,
+                      child: Text(
+                        widget.formatMemberLabel(id),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    );
+                  }).toList(),
+                  onChanged: _isSaving ? null : _handlePayerChanged,
+                  validator: (val) {
+                    if (val == null || val.isEmpty) {
+                      return 'Select who paid';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 16),
+
+                // 2. Choose who needs to pay them back
+                const Text(
+                  'Who needs to pay them back?',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'The total amount will be split equally among the selected members. They will pay the person who paid.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.35,
+                    color: AppColors.muted,
                   ),
                 ),
-                items: widget.members.map((id) {
-                  return DropdownMenuItem<String>(
-                    value: id,
-                    child: Text(widget.formatMemberLabel(id)),
-                  );
-                }).toList(),
-                onChanged: (val) {
-                  if (val != null) setState(() => _selectedDebtor = val);
-                },
-                validator: (val) {
-                  if (val == null || val.isEmpty) {
-                    return 'Select who owes';
-                  }
-                  if (val == _selectedCreditor) {
-                    return 'Debtor and creditor must be different';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 16),
-
-              // Creditor dropdown
-              const Text(
-                'Who should receive it?',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-              ),
-              const SizedBox(height: 6),
-              DropdownButtonFormField<String>(
-                initialValue: _selectedCreditor,
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  contentPadding: EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
+                const SizedBox(height: 6),
+                Material(
+                  color: AppColors.surface,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(
+                      color: _debtorsError != null
+                          ? AppColors.negative
+                          : AppColors.border,
+                    ),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (int i = 0; i < eligibleDebtors.length; i++) ...[
+                        if (i > 0)
+                          const Divider(height: 1, color: AppColors.divider),
+                        CheckboxListTile(
+                          dense: true,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 0,
+                          ),
+                          title: Text(
+                            widget.formatMemberLabel(eligibleDebtors[i]),
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.ink,
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          value:
+                              _selectedDebtorIds.contains(eligibleDebtors[i]),
+                          onChanged: _isSaving
+                              ? null
+                              : (checked) {
+                                  setState(() {
+                                    if (checked == true) {
+                                      _selectedDebtorIds
+                                          .add(eligibleDebtors[i]);
+                                    } else {
+                                      _selectedDebtorIds
+                                          .remove(eligibleDebtors[i]);
+                                    }
+                                    if (_selectedDebtorIds.isNotEmpty) {
+                                      _debtorsError = null;
+                                    }
+                                    _saveError = null;
+                                  });
+                                },
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-                items: widget.members.map((id) {
-                  return DropdownMenuItem<String>(
-                    value: id,
-                    child: Text(widget.formatMemberLabel(id)),
-                  );
-                }).toList(),
-                onChanged: (val) {
-                  if (val != null) setState(() => _selectedCreditor = val);
-                },
-                validator: (val) {
-                  if (val == null || val.isEmpty) {
-                    return 'Select who should receive';
-                  }
-                  if (val == _selectedDebtor) {
-                    return 'Debtor and creditor must be different';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 16),
+                if (_debtorsError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, left: 4),
+                    child: Text(
+                      _debtorsError!,
+                      style: const TextStyle(
+                        color: AppColors.negative,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 16),
 
-              // Amount input
-              Text(
-                widget.currency != null
-                    ? 'Amount (${widget.currency})'
-                    : 'Amount',
-                style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-              ),
-              const SizedBox(height: 6),
-              TextFormField(
-                controller: _amountController,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
+                // 3. Total amount
+                Text(
+                  widget.currency != null
+                      ? 'Total amount (${widget.currency})'
+                      : 'Total amount',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
                 ),
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  hintText: 'e.g. 50',
+                const SizedBox(height: 6),
+                TextFormField(
+                  controller: _amountController,
+                  enabled: !_isSaving,
+                  keyboardType: TextInputType.numberWithOptions(
+                    decimal: minorUnits > 0,
+                  ),
+                  decoration: const InputDecoration(
+                    hintText: 'e.g. 900',
+                  ),
+                  onChanged: (_) => setState(() => _saveError = null),
+                  validator: (val) {
+                    if (val == null || val.trim().isEmpty) {
+                      return 'Enter a total amount';
+                    }
+                    final parsed = double.tryParse(val.trim());
+                    if (parsed == null || !parsed.isFinite || parsed <= 0) {
+                      return 'Enter a positive amount';
+                    }
+                    if (!Debt.hasValidCurrencyPrecision(
+                      parsed,
+                      currency: widget.currency,
+                    )) {
+                      return minorUnits == 0
+                          ? 'Enter a whole number for ${widget.currency ?? 'this currency'}'
+                          : 'Enter up to $minorUnits decimal places';
+                    }
+                    final selectedCount = _orderedSelectedDebtors.length;
+                    if (selectedCount > 0) {
+                      try {
+                        Debt.calculateEqualSplit(
+                          totalAmount: parsed,
+                          debtorIds: _orderedSelectedDebtors,
+                          currency: widget.currency,
+                        );
+                      } on ArgumentError catch (e) {
+                        return e.message?.toString() ??
+                            'Amount is too small to split among $selectedCount members';
+                      }
+                    }
+                    return null;
+                  },
                 ),
-                validator: (val) {
-                  if (val == null || val.trim().isEmpty) {
-                    return 'Enter an amount';
-                  }
-                  final parsed = double.tryParse(val.trim());
-                  if (parsed == null || parsed <= 0) {
-                    return 'Enter a positive number';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 16),
 
-              // Note input
-              const Text(
-                'Note (optional)',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-              ),
-              const SizedBox(height: 6),
-              TextFormField(
-                controller: _noteController,
-                textCapitalization: TextCapitalization.sentences,
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  hintText: 'e.g. Dinner, Fuel, Groceries',
+                // Split preview
+                if (preview != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: AppColors.subtleSurface,
+                      border: Border.all(color: AppColors.border),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          preview.summary,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.ink,
+                          ),
+                        ),
+                        if (preview.breakdown != null) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            preview.breakdown!,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.muted,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 2),
+                        Text(
+                          preview.direction,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 16),
+
+                // 4. Optional note
+                const Text(
+                  'Note (optional)',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                 ),
-              ),
-            ],
+                const SizedBox(height: 6),
+                TextFormField(
+                  controller: _noteController,
+                  enabled: !_isSaving,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    hintText: 'e.g. Dinner, Fuel, Groceries',
+                  ),
+                ),
+
+                // Inline save error banner
+                if (_saveError != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.negativeSoft,
+                      border: Border.all(color: AppColors.negativeBorder),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      _saveError!,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: AppColors.negative,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
+        actions: [
+          TextButton(
+            onPressed: _isSaving ? null : () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: _isSaving ? null : _submit,
+            child: _isSaving
+                ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Text('Add debt'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: _submit,
-          child: const Text('Add debt'),
-        ),
-      ],
     );
   }
 }
@@ -1928,7 +2285,6 @@ class _RequestPaymentDialogState extends State<_RequestPaymentDialog> {
                 labelText: widget.currency != null
                     ? 'Amount paid (${widget.currency})'
                     : 'Amount paid',
-                border: const OutlineInputBorder(),
               ),
               validator: (val) {
                 if (val == null || val.trim().isEmpty) {
@@ -1947,7 +2303,6 @@ class _RequestPaymentDialogState extends State<_RequestPaymentDialog> {
               textCapitalization: TextCapitalization.sentences,
               decoration: const InputDecoration(
                 labelText: 'Note (optional)',
-                border: OutlineInputBorder(),
               ),
             ),
           ],
@@ -2101,7 +2456,6 @@ class _AddExpenseDialogState extends State<_AddExpenseDialog> {
                 decoration: const InputDecoration(
                   labelText: 'Expense name',
                   hintText: 'e.g. Hotel, Dinner, Fuel',
-                  border: OutlineInputBorder(),
                 ),
                 validator: (val) {
                   if (val == null || val.trim().isEmpty) {
@@ -2120,7 +2474,6 @@ class _AddExpenseDialogState extends State<_AddExpenseDialog> {
                       ? 'Total amount (${widget.currency})'
                       : 'Total amount',
                   hintText: 'e.g. 300',
-                  border: const OutlineInputBorder(),
                 ),
                 onChanged: (_) => setState(() {}),
                 validator: (val) {
@@ -2143,10 +2496,9 @@ class _AddExpenseDialogState extends State<_AddExpenseDialog> {
               DropdownButtonFormField<String>(
                 initialValue: _paidById,
                 decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
                   contentPadding: EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
+                    horizontal: 14,
+                    vertical: 12,
                   ),
                 ),
                 items: widget.members.map((id) {
@@ -2197,19 +2549,18 @@ class _AddExpenseDialogState extends State<_AddExpenseDialog> {
                 const SizedBox(height: 8),
                 Container(
                   width: double.infinity,
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(11),
                   decoration: BoxDecoration(
-                    color: Theme.of(context)
-                        .colorScheme
-                        .primaryContainer
-                        .withValues(alpha: 0.4),
-                    borderRadius: BorderRadius.circular(8),
+                    color: AppColors.subtleSurface,
+                    border: Border.all(color: AppColors.border),
+                    borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
                     preview,
                     style: const TextStyle(
-                      fontSize: 12,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w600,
+                      color: AppColors.ink,
                     ),
                   ),
                 ),
@@ -2220,7 +2571,6 @@ class _AddExpenseDialogState extends State<_AddExpenseDialog> {
                 textCapitalization: TextCapitalization.sentences,
                 decoration: const InputDecoration(
                   labelText: 'Note (optional)',
-                  border: OutlineInputBorder(),
                 ),
               ),
             ],

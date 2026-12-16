@@ -806,6 +806,192 @@ class GroupService {
     return debt;
   }
 
+  /// Atomically creates one debt per member in [debtorIds], all payable to
+  /// [creditorId], splitting [totalAmount] equally in the smallest currency
+  /// units so the created debts sum exactly to [totalAmount].
+  ///
+  /// Uses a single Firestore [WriteBatch] (and atomic in-memory validation) so
+  /// no partial split is ever saved if any check or write fails.
+  Future<List<Debt>> addDebts({
+    required String groupId,
+    required String creditorId,
+    required List<String> debtorIds,
+    required double totalAmount,
+    String? currency,
+    String? note,
+    required String creatorId,
+  }) async {
+    final cleanGroupId = groupId.trim();
+    final cleanCreditorId = creditorId.trim();
+    final cleanCreatorId = creatorId.trim();
+    if (cleanGroupId.isEmpty ||
+        cleanCreditorId.isEmpty ||
+        cleanCreatorId.isEmpty) {
+      throw Exception('Group ID, payer, and creator cannot be empty');
+    }
+
+    final uniqueDebtors = <String>[];
+    for (final rawId in debtorIds) {
+      final id = rawId.trim();
+      if (id.isEmpty) continue;
+      if (!uniqueDebtors.contains(id)) {
+        uniqueDebtors.add(id);
+      }
+    }
+    if (uniqueDebtors.isEmpty) {
+      throw Exception('Select at least one member to pay back');
+    }
+    if (uniqueDebtors.contains(cleanCreditorId)) {
+      throw Exception('The person who paid cannot also pay themselves back');
+    }
+    if (!totalAmount.isFinite || totalAmount <= 0) {
+      throw Exception('Total amount must be positive');
+    }
+
+    final Map<String, double> shares;
+    try {
+      shares = Debt.calculateEqualSplit(
+        totalAmount: totalAmount,
+        debtorIds: uniqueDebtors,
+        currency: currency,
+      );
+    } on ArgumentError catch (e) {
+      throw Exception(e.message ?? e.toString());
+    }
+
+    final firestore = _firestore;
+    final now = DateTime.now();
+    final cleanNote =
+        (note != null && note.trim().isNotEmpty) ? note.trim() : null;
+
+    if (firestore != null) {
+      final groupRef = firestore.collection('groups').doc(cleanGroupId);
+      final batch = firestore.batch();
+      final created = <Debt>[];
+
+      for (final debtorId in uniqueDebtors) {
+        final shareAmount = shares[debtorId]!;
+        final docRef = groupRef.collection('debts').doc();
+        final activityRef = groupRef.collection('activities').doc(
+              GroupActivity.documentId(GroupActivityType.debtAdded, docRef.id),
+            );
+        final targetUserId =
+            cleanCreatorId == debtorId ? cleanCreditorId : debtorId;
+
+        batch.set(docRef, {
+          'groupId': cleanGroupId,
+          'debtorId': debtorId,
+          'creditorId': cleanCreditorId,
+          'amount': shareAmount,
+          'note': ?cleanNote,
+          'creatorId': cleanCreatorId,
+          'createdAt': FieldValue.serverTimestamp(),
+          'status': 'open',
+        });
+        batch.set(activityRef, {
+          'groupId': cleanGroupId,
+          'type': GroupActivityType.debtAdded.storageValue,
+          'actorId': cleanCreatorId,
+          'recordId': docRef.id,
+          'targetUserId': targetUserId,
+          'debtorId': debtorId,
+          'creditorId': cleanCreditorId,
+          'amount': shareAmount,
+          'note': ?cleanNote,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+
+        created.add(
+          Debt(
+            id: docRef.id,
+            groupId: cleanGroupId,
+            debtorId: debtorId,
+            creditorId: cleanCreditorId,
+            amount: shareAmount,
+            note: cleanNote,
+            creatorId: cleanCreatorId,
+            createdAt: now,
+            status: 'open',
+          ),
+        );
+      }
+
+      await batch.commit();
+      return created;
+    }
+
+    // Validate every member before mutating any in-memory list (all-or-nothing)
+    _assertInMemoryMemberIfGroupExists(
+      cleanGroupId,
+      cleanCreatorId,
+      role: 'Creator',
+    );
+    _assertInMemoryMemberIfGroupExists(
+      cleanGroupId,
+      cleanCreditorId,
+      role: 'Payer',
+    );
+    for (final debtorId in uniqueDebtors) {
+      _assertInMemoryMemberIfGroupExists(
+        cleanGroupId,
+        debtorId,
+        role: 'Debtor',
+      );
+    }
+
+    final created = <Debt>[];
+    final createdActivities = <GroupActivity>[];
+    for (final debtorId in uniqueDebtors) {
+      final shareAmount = shares[debtorId]!;
+      final debt = Debt(
+        id: _nextInMemoryId(),
+        groupId: cleanGroupId,
+        debtorId: debtorId,
+        creditorId: cleanCreditorId,
+        amount: shareAmount,
+        note: cleanNote,
+        creatorId: cleanCreatorId,
+        createdAt: now,
+        status: 'open',
+      );
+      created.add(debt);
+
+      final targetUserId =
+          cleanCreatorId == debtorId ? cleanCreditorId : debtorId;
+      createdActivities.add(
+        GroupActivity(
+          id: GroupActivity.documentId(GroupActivityType.debtAdded, debt.id),
+          groupId: cleanGroupId,
+          type: GroupActivityType.debtAdded,
+          actorId: cleanCreatorId,
+          recordId: debt.id,
+          targetUserId: targetUserId,
+          debtorId: debtorId,
+          creditorId: cleanCreditorId,
+          amount: shareAmount,
+          note: cleanNote,
+          createdAt: now,
+        ),
+      );
+    }
+
+    final debtList = _inMemoryDebts.putIfAbsent(cleanGroupId, () => []);
+    for (final debt in created.reversed) {
+      debtList.insert(0, debt);
+    }
+    _getInMemoryDebtController(cleanGroupId).add(List.unmodifiable(debtList));
+
+    final activityList =
+        _inMemoryActivities.putIfAbsent(cleanGroupId, () => []);
+    for (final activity in createdActivities.reversed) {
+      activityList.insert(0, activity);
+    }
+    _getInMemoryActivityController(cleanGroupId)
+        .add(List.unmodifiable(activityList));
+
+    return created;
+  }
+
   // ---------------------------------------------------------------
   //  Payments Management
   // ---------------------------------------------------------------

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_debts/app.dart';
 import 'package:shared_debts/models/debt.dart';
 import 'package:shared_debts/models/group.dart';
+import 'package:shared_debts/models/group_activity.dart';
 import 'package:shared_debts/models/reminder_settings.dart';
 import 'package:shared_debts/models/trip_expense.dart';
 import 'package:shared_debts/screens/group_details_screen.dart';
@@ -534,9 +535,11 @@ void main() {
 
     // Details screen is shown with default LKR currency
     expect(find.text('Member Balances'), findsOneWidget);
+    expect(find.bySemanticsLabel('Creator needs to pay LKR 40'), findsOneWidget);
+    expect(find.bySemanticsLabel('Member 2 will receive LKR 40'), findsOneWidget);
     expect(find.text('Debts'), findsOneWidget);
     expect(find.text('Gas'), findsOneWidget);
-    expect(find.text('LKR 40'), findsOneWidget);
+    expect(find.text('LKR 40'), findsWidgets);
     expect(find.text('Open'), findsOneWidget);
     expect(find.text('Add debt'), findsWidgets);
 
@@ -546,7 +549,7 @@ void main() {
     expect(find.textContaining('Creator'), findsWidgets);
     expect(find.textContaining('Member 2'), findsWidgets);
     expect(find.text('Suggested payments'), findsOneWidget);
-    expect(find.text('Creator pays Member 2 — LKR 40'), findsOneWidget);
+    expect(find.text('Creator needs to pay Member 2 — LKR 40'), findsOneWidget);
   });
 
   test('Suggested payments minimize transfers for chain debts', () {
@@ -798,7 +801,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Suggested payments'), findsOneWidget);
-    expect(find.text('Nimsara (You) pays Member 2 — LKR 400'), findsOneWidget);
+    expect(find.text('You need to pay Member 2 — LKR 400'), findsOneWidget);
     expect(find.text('I paid'), findsOneWidget);
 
     // Tap "I paid" and send partial payment of 150
@@ -809,12 +812,13 @@ void main() {
     await tester.tap(find.text('Send request'));
     await tester.pumpAndSettle();
 
-    // Pending request shown; balance unchanged (still owes LKR 400)
+    // Pending request shown; balance unchanged (still needs to pay LKR 400)
     expect(find.text('Pending requests'), findsOneWidget);
     expect(find.text('Pending'), findsOneWidget);
     expect(find.text('Cancel'), findsOneWidget);
     expect(find.text('Confirm'), findsNothing);
-    expect(find.text('Owes LKR 400'), findsOneWidget);
+    expect(find.bySemanticsLabel('You need to pay LKR 400'), findsOneWidget);
+    expect(find.bySemanticsLabel('Member 2 will receive LKR 400'), findsOneWidget);
 
     // 2. Recipient ('user_b') views GroupDetailsScreen and confirms
     final recipientAuth = _TestAuthService(
@@ -839,8 +843,8 @@ void main() {
     // Balance updated to LKR 250 remaining, partial status shown, history recorded
     expect(find.text('Payment history'), findsOneWidget);
     expect(find.text('Confirmed'), findsOneWidget);
-    expect(find.text('Owes LKR 250'), findsOneWidget);
-    expect(find.text('Is owed LKR 250'), findsOneWidget);
+    expect(find.bySemanticsLabel('Nimsara needs to pay LKR 250'), findsOneWidget);
+    expect(find.bySemanticsLabel('You will receive LKR 250'), findsOneWidget);
     expect(find.text('Partial (LKR 250 left)'), findsOneWidget);
   });
 
@@ -1199,11 +1203,529 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Lunch'), findsOneWidget);
-    expect(find.text('Paid by You · Split 2 ways'), findsOneWidget);
+    expect(find.text('Paid by you · Split 2 ways'), findsOneWidget);
     expect(find.text('You: LKR 50 · Member 2: LKR 50'), findsOneWidget);
-    expect(find.text('Is owed LKR 50'), findsOneWidget);
-    expect(find.text('Owes LKR 50'), findsOneWidget);
-    expect(find.text('Member 2 pays Nimsara (You) — LKR 50'), findsOneWidget);
+    expect(find.bySemanticsLabel('You will receive LKR 50'), findsOneWidget);
+    expect(find.bySemanticsLabel('Member 2 needs to pay LKR 50'), findsOneWidget);
+    expect(find.text('Member 2 needs to pay you — LKR 50'), findsOneWidget);
+  });
+
+  testWidgets(
+      'GroupDetailsScreen uses clear needs-to-pay and will-receive wording on small phones',
+      (tester) async {
+    // Test on a small phone screen (320 x 640 logical pixels) to ensure no overflow
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final service = GroupService();
+    final group = await service.createGroup(
+      name: 'Europe Trip',
+      kind: GroupKind.trip,
+      creatorId: 'user_me',
+      creatorName: 'Ahas Gawwa',
+      currency: 'EUR',
+    );
+    final token1 = await service.createInvitation(
+      groupId: group.id,
+      creatorId: 'user_me',
+    );
+    await service.joinGroupWithToken(
+      token1,
+      'user_nimsara',
+      userName: 'Nimsara Navodya',
+    );
+    final token2 = await service.createInvitation(
+      groupId: group.id,
+      creatorId: 'user_me',
+    );
+    await service.joinGroupWithToken(
+      token2,
+      'user_carol',
+      userName: 'Carol',
+    );
+
+    // 1. Signed-in user needs to pay Nimsara Navodya EUR 350
+    await service.addDebt(
+      groupId: group.id,
+      debtorId: 'user_me',
+      creditorId: 'user_nimsara',
+      amount: 350,
+      note: 'Train tickets',
+      creatorId: 'user_me',
+    );
+    // 2. Carol needs to pay Nimsara Navodya EUR 50 (debt between two other members)
+    await service.addDebt(
+      groupId: group.id,
+      debtorId: 'user_carol',
+      creditorId: 'user_nimsara',
+      amount: 50,
+      note: 'Coffee',
+      creatorId: 'user_nimsara',
+    );
+    // 3. Trip expense paid by signed-in user
+    await service.addExpense(
+      groupId: group.id,
+      title: 'Airport shuttle',
+      amount: 30,
+      paidById: 'user_me',
+      participantIds: const ['user_me', 'user_nimsara', 'user_carol'],
+      creatorId: 'user_me',
+    );
+
+    final latestGroup = service.getInitialGroup(group.id)!;
+    final meAuth = _TestAuthService(
+      testUser: _FakeUser(uid: 'user_me', displayName: 'Ahas Gawwa'),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupDetailsScreen(
+          group: latestGroup,
+          groupService: service,
+          authService: meAuth,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Member balances: You need to pay EUR 330, Nimsara Navodya will receive EUR 390, Carol needs to pay EUR 60
+    expect(find.bySemanticsLabel('You need to pay EUR 330'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel('Nimsara Navodya will receive EUR 390'),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel('Carol needs to pay EUR 60'), findsOneWidget);
+
+    // Signed-in user's real name must never appear beside You
+    expect(find.textContaining('Ahas Gawwa'), findsNothing);
+
+    // Suggested payments
+    expect(
+      find.text('You need to pay Nimsara Navodya — EUR 330'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Carol needs to pay Nimsara Navodya — EUR 60'),
+      findsOneWidget,
+    );
+
+    // Trip expense shows "Paid by you"
+    await tester.scrollUntilVisible(find.text('Airport shuttle'), 200);
+    expect(find.text('Paid by you · Split 3 ways'), findsOneWidget);
+
+    // Debt cards
+    await tester.scrollUntilVisible(find.text('Coffee'), 200);
+    expect(
+      find.text('You need to pay Nimsara Navodya', findRichText: true),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Carol needs to pay Nimsara Navodya', findRichText: true),
+      findsOneWidget,
+    );
+
+    // Tap debt card -> detail sheet shows 'Who pays' and 'You need to pay Nimsara Navodya'
+    await tester.tap(find.text('Train tickets'));
+    await tester.pumpAndSettle();
+    expect(find.text('Who pays'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('You need to pay Nimsara Navodya'),
+      ),
+      findsOneWidget,
+    );
+    Navigator.of(tester.element(find.text('Debt details'))).pop();
+    await tester.pumpAndSettle();
+
+    // Open Add debt dialog -> shows 'Who paid?' and 'Who needs to pay them back?'
+    await tester.tap(find.text('Add debt'));
+    await tester.pumpAndSettle();
+    expect(find.text('Who paid?'), findsOneWidget);
+    expect(find.text('Who needs to pay them back?'), findsOneWidget);
+    expect(
+      find.text(
+        'The total amount will be split equally among the selected members. They will pay the person who paid.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Total amount (EUR)'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    // Switch signed-in user to Nimsara Navodya -> sees You will receive & needs to pay you
+    final nimsaraAuth = _TestAuthService(
+      testUser: _FakeUser(uid: 'user_nimsara', displayName: 'Nimsara Navodya'),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        key: const ValueKey('nimsara_view'),
+        home: GroupDetailsScreen(
+          group: latestGroup,
+          groupService: service,
+          authService: nimsaraAuth,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.bySemanticsLabel('You will receive EUR 390'), findsOneWidget);
+    expect(
+      find.bySemanticsLabel('Ahas Gawwa needs to pay EUR 330'),
+      findsOneWidget,
+    );
+    expect(find.bySemanticsLabel('Carol needs to pay EUR 60'), findsOneWidget);
+    expect(find.textContaining('Nimsara Navodya'), findsNothing);
+    expect(
+      find.text('Ahas Gawwa needs to pay you — EUR 330'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Carol needs to pay you — EUR 60'),
+      findsOneWidget,
+    );
+
+    await tester.scrollUntilVisible(find.text('Airport shuttle'), 200);
+    expect(find.text('Paid by Ahas Gawwa · Split 3 ways'), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.text('Coffee'), 200);
+    expect(
+      find.text('Ahas Gawwa needs to pay you', findRichText: true),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Carol needs to pay you', findRichText: true),
+      findsOneWidget,
+    );
+  });
+
+  test('Debt.calculateEqualSplit handles even, uneven, and zero-decimal splits',
+      () {
+    // Even LKR split
+    final even = Debt.calculateEqualSplit(
+      totalAmount: 900,
+      debtorIds: const ['b', 'c', 'd'],
+      currency: 'LKR',
+    );
+    expect(even, {'b': 300.0, 'c': 300.0, 'd': 300.0});
+
+    // Uneven LKR split -> remainder cents distributed so sum equals exact total
+    final unevenLkr = Debt.calculateEqualSplit(
+      totalAmount: 100,
+      debtorIds: const ['b', 'c', 'd'],
+      currency: 'LKR',
+    );
+    expect(unevenLkr, {'b': 33.34, 'c': 33.33, 'd': 33.33});
+    expect(
+      unevenLkr.values.fold(0.0, (a, b) => a + b),
+      closeTo(100.0, 0.0001),
+    );
+
+    // Uneven JPY split (0 minor units)
+    final unevenJpy = Debt.calculateEqualSplit(
+      totalAmount: 100,
+      debtorIds: const ['b', 'c', 'd'],
+      currency: 'JPY',
+    );
+    expect(unevenJpy, {'b': 34.0, 'c': 33.0, 'd': 33.0});
+    expect(unevenJpy.values.fold(0.0, (a, b) => a + b), 100.0);
+
+    // Rejects invalid precision & too-small totals
+    expect(
+      () => Debt.calculateEqualSplit(
+        totalAmount: 100.5,
+        debtorIds: const ['b', 'c'],
+        currency: 'JPY',
+      ),
+      throwsArgumentError,
+    );
+    expect(
+      () => Debt.calculateEqualSplit(
+        totalAmount: 0.01,
+        debtorIds: const ['b', 'c', 'd'],
+        currency: 'LKR',
+      ),
+      throwsArgumentError,
+    );
+  });
+
+  test('GroupService.addDebts creates split debts atomically with activities',
+      () async {
+    final service = GroupService();
+    final group = await service.createGroup(
+      name: 'Friends',
+      kind: GroupKind.shared,
+      creatorId: 'alice',
+      creatorName: 'Alice',
+      currency: 'LKR',
+    );
+    for (final entry in const [
+      ('bob', 'Bob'),
+      ('carol', 'Carol'),
+      ('dave', 'Dave'),
+    ]) {
+      final token = await service.createInvitation(
+        groupId: group.id,
+        creatorId: 'alice',
+      );
+      await service.joinGroupWithToken(token, entry.$1, userName: entry.$2);
+    }
+
+    // Invalid batch containing a non-member must fail atomically (zero debts saved)
+    await expectLater(
+      () => service.addDebts(
+        groupId: group.id,
+        creditorId: 'alice',
+        debtorIds: const ['bob', 'outsider'],
+        totalAmount: 200,
+        currency: 'LKR',
+        note: 'Should fail',
+        creatorId: 'alice',
+      ),
+      throwsException,
+    );
+    expect(service.getInitialDebts(group.id), isEmpty);
+
+    // Payer cannot also be a debtor
+    await expectLater(
+      () => service.addDebts(
+        groupId: group.id,
+        creditorId: 'alice',
+        debtorIds: const ['bob', 'alice'],
+        totalAmount: 200,
+        currency: 'LKR',
+        creatorId: 'alice',
+      ),
+      throwsException,
+    );
+    expect(service.getInitialDebts(group.id), isEmpty);
+
+    // Valid split of LKR 100 across 3 members -> 33.34, 33.33, 33.33
+    final created = await service.addDebts(
+      groupId: group.id,
+      creditorId: 'alice',
+      debtorIds: const ['bob', 'carol', 'dave'],
+      totalAmount: 100,
+      currency: 'LKR',
+      note: 'Dinner',
+      creatorId: 'alice',
+    );
+    expect(created.length, 3);
+    expect(created.map((d) => d.amount).toList(), [33.34, 33.33, 33.33]);
+    expect(created.every((d) => d.creditorId == 'alice'), isTrue);
+    expect(created.every((d) => d.note == 'Dinner'), isTrue);
+
+    final storedDebts = service.getInitialDebts(group.id)!;
+    expect(storedDebts.length, 3);
+    final activities =
+        service.getInitialActivities(group.id, userId: 'alice')!;
+    final debtActivities = activities
+        .where((a) => a.type == GroupActivityType.debtAdded)
+        .toList();
+    expect(debtActivities.length, 3);
+  });
+
+  testWidgets(
+      'Add debt dialog splits total equally, prevents payer self-selection, and handles validation',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 760);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final service = GroupService();
+    final group = await service.createGroup(
+      name: 'Dinner Squad',
+      kind: GroupKind.shared,
+      creatorId: 'user_me',
+      creatorName: 'Ahas Gawwa',
+      currency: 'LKR',
+    );
+    for (final entry in const [
+      ('user_bob', 'Bob'),
+      ('user_carol', 'Carol'),
+      ('user_dave', 'Dave'),
+    ]) {
+      final token = await service.createInvitation(
+        groupId: group.id,
+        creatorId: 'user_me',
+      );
+      await service.joinGroupWithToken(token, entry.$1, userName: entry.$2);
+    }
+
+    final auth = _TestAuthService(
+      testUser: _FakeUser(uid: 'user_me', displayName: 'Ahas Gawwa'),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupDetailsScreen(
+          group: service.getInitialGroup(group.id)!,
+          groupService: service,
+          authService: auth,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Add debt dialog
+    await tester.tap(find.text('Add debt'));
+    await tester.pumpAndSettle();
+
+    // Defaults "Who paid?" to "You" and excludes "You" from checkboxes
+    expect(find.text('Who paid?'), findsOneWidget);
+    expect(find.text('Who needs to pay them back?'), findsOneWidget);
+    expect(find.widgetWithText(CheckboxListTile, 'You'), findsNothing);
+    expect(find.widgetWithText(CheckboxListTile, 'Bob'), findsOneWidget);
+    expect(find.widgetWithText(CheckboxListTile, 'Carol'), findsOneWidget);
+    expect(find.widgetWithText(CheckboxListTile, 'Dave'), findsOneWidget);
+    expect(find.textContaining('Ahas Gawwa'), findsNothing);
+
+    // Entering LKR 900 with 3 selected members shows exact preview
+    final amountField = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextFormField),
+    ).first;
+    await tester.enterText(amountField, '900');
+    await tester.pumpAndSettle();
+    expect(
+      find.text('3 members · LKR 900 total · LKR 300 each.'),
+      findsOneWidget,
+    );
+
+    // Changing "Who paid?" to Bob removes Bob from checkboxes & shows You
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Bob').last);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(CheckboxListTile, 'Bob'), findsNothing);
+    expect(find.widgetWithText(CheckboxListTile, 'You'), findsOneWidget);
+    // Only Carol & Dave remain selected -> 2 members, LKR 450 each
+    expect(
+      find.text('2 members · LKR 900 total · LKR 450 each.'),
+      findsOneWidget,
+    );
+
+    // Switch "Who paid?" back to You and select all 3 other members
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('You').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Bob'));
+    await tester.pumpAndSettle();
+
+    // Uncheck all 3 and submit -> clear validation error, dialog stays open
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Bob'));
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Carol'));
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Dave'));
+    await tester.pumpAndSettle();
+
+    final submitBtn = find
+        .descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Add debt'),
+        )
+        .last;
+    await tester.tap(submitBtn);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Select at least one member to pay back'),
+      findsOneWidget,
+    );
+    expect(find.byType(AlertDialog), findsOneWidget);
+
+    // Re-select all 3, add optional note, and save
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Bob'));
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Carol'));
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Dave'));
+    await tester.pumpAndSettle();
+
+    final noteField = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextFormField),
+    ).last;
+    await tester.enterText(noteField, 'Team lunch');
+    await tester.pumpAndSettle();
+
+    await tester.tap(submitBtn);
+    await tester.pumpAndSettle();
+
+    // Dialog closes and 3 debts of LKR 300 are created & shown
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.bySemanticsLabel('You will receive LKR 900'), findsOneWidget);
+    expect(find.bySemanticsLabel('Bob needs to pay LKR 300'), findsOneWidget);
+    expect(find.bySemanticsLabel('Carol needs to pay LKR 300'), findsOneWidget);
+    expect(find.bySemanticsLabel('Dave needs to pay LKR 300'), findsOneWidget);
+    expect(service.getInitialDebts(group.id)!.length, 3);
+    expect(
+      service.getInitialDebts(group.id)!.every((d) => d.note == 'Team lunch'),
+      isTrue,
+    );
+  });
+
+  testWidgets('Add debt dialog stays open and shows error when saving fails',
+      (tester) async {
+    final failingService = _FailingAddDebtsGroupService();
+    final group = await failingService.createGroup(
+      name: 'Retry Group',
+      kind: GroupKind.shared,
+      creatorId: 'user_me',
+      creatorName: 'Ahas Gawwa',
+      currency: 'LKR',
+    );
+    final token = await failingService.createInvitation(
+      groupId: group.id,
+      creatorId: 'user_me',
+    );
+    await failingService.joinGroupWithToken(
+      token,
+      'user_bob',
+      userName: 'Bob',
+    );
+
+    final auth = _TestAuthService(
+      testUser: _FakeUser(uid: 'user_me', displayName: 'Ahas Gawwa'),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupDetailsScreen(
+          group: failingService.getInitialGroup(group.id)!,
+          groupService: failingService,
+          authService: auth,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Add debt'));
+    await tester.pumpAndSettle();
+
+    final amountField = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byType(TextFormField),
+    ).first;
+    await tester.enterText(amountField, '500');
+    await tester.pumpAndSettle();
+
+    final submitBtn = find
+        .descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Add debt'),
+        )
+        .last;
+    await tester.tap(submitBtn);
+    await tester.pumpAndSettle();
+
+    // Dialog stays open with clear error message and zero debts saved
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(
+      find.textContaining('Could not save debt: Network unavailable'),
+      findsOneWidget,
+    );
+    expect(failingService.getInitialDebts(group.id), isEmpty);
   });
 }
 
@@ -1291,5 +1813,20 @@ class _MockGroupService extends GroupService {
   Stream<List<Group>> streamGroups(String userId) {
     if (stream != null) return stream!;
     return super.streamGroups(userId);
+  }
+}
+
+class _FailingAddDebtsGroupService extends GroupService {
+  @override
+  Future<List<Debt>> addDebts({
+    required String groupId,
+    required String creditorId,
+    required List<String> debtorIds,
+    required double totalAmount,
+    String? currency,
+    String? note,
+    required String creatorId,
+  }) async {
+    throw Exception('Network unavailable');
   }
 }

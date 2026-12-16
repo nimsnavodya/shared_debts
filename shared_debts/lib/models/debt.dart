@@ -1,5 +1,6 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../utils/currencies.dart';
 import 'payment.dart';
 import 'trip_expense.dart';
 
@@ -27,6 +28,79 @@ class Debt {
   final String status;
 
   bool get isOpen => status == 'open';
+
+  static int _unitScaleFor(String? currency) {
+    final minorUnits = currencyMinorUnits(currency);
+    var scale = 1;
+    for (int i = 0; i < minorUnits; i++) {
+      scale *= 10;
+    }
+    return scale;
+  }
+
+  /// Returns true if [amount] has no finer decimal precision than the smallest
+  /// unit of [currency] (e.g. 2 decimals for LKR/USD/EUR, whole numbers for JPY).
+  static bool hasValidCurrencyPrecision(
+    double amount, {
+    String? currency,
+  }) {
+    if (!amount.isFinite || amount <= 0) return false;
+    final scale = _unitScaleFor(currency);
+    final scaled = amount * scale;
+    return (scaled - scaled.round()).abs() < 0.0001;
+  }
+
+  /// Splits [totalAmount] equally among [debtorIds] in the smallest unit of
+  /// [currency], distributing any remainder units to the first debtors so
+  /// all shares are positive and sum exactly to [totalAmount].
+  static Map<String, double> calculateEqualSplit({
+    required double totalAmount,
+    required List<String> debtorIds,
+    String? currency,
+  }) {
+    final uniqueIds = <String>[];
+    for (final rawId in debtorIds) {
+      final id = rawId.trim();
+      if (id.isNotEmpty && !uniqueIds.contains(id)) {
+        uniqueIds.add(id);
+      }
+    }
+    if (uniqueIds.isEmpty) {
+      throw ArgumentError('Select at least one member to pay back');
+    }
+    if (!totalAmount.isFinite || totalAmount <= 0) {
+      throw ArgumentError('Total amount must be positive');
+    }
+    if (!hasValidCurrencyPrecision(totalAmount, currency: currency)) {
+      final minorUnits = currencyMinorUnits(currency);
+      throw ArgumentError(
+        minorUnits == 0
+            ? 'Enter a whole number for ${normalizeCurrencyCode(currency) ?? currency}'
+            : 'Enter up to $minorUnits decimal places',
+      );
+    }
+
+    final minorUnits = currencyMinorUnits(currency);
+    final scale = _unitScaleFor(currency);
+    final totalUnits = (totalAmount * scale).round();
+    final count = uniqueIds.length;
+    if (totalUnits < count) {
+      throw ArgumentError(
+        'Amount is too small to split among $count members',
+      );
+    }
+
+    final baseUnits = totalUnits ~/ count;
+    final remainder = totalUnits % count;
+
+    final shares = <String, double>{};
+    for (int i = 0; i < count; i++) {
+      final memberUnits = baseUnits + (i < remainder ? 1 : 0);
+      shares[uniqueIds[i]] =
+          double.parse((memberUnits / scale).toStringAsFixed(minorUnits));
+    }
+    return shares;
+  }
 
   Map<String, dynamic> toMap() {
     return {

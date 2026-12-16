@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../theme/app_theme.dart';
 import '../utils/currencies.dart';
 
 /// Dialog opened from the Profile menu to choose the user's personal default
@@ -37,6 +38,7 @@ class _DefaultCurrencyDialogState extends State<DefaultCurrencyDialog> {
           children: [
             const Text(
               'Choose the default currency for new groups you create.',
+              style: TextStyle(color: AppColors.muted, fontSize: 14),
             ),
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
@@ -44,7 +46,6 @@ class _DefaultCurrencyDialogState extends State<DefaultCurrencyDialog> {
               isExpanded: true,
               decoration: const InputDecoration(
                 labelText: 'Default currency',
-                border: OutlineInputBorder(),
               ),
               items: supportedCurrencies.map((option) {
                 return DropdownMenuItem<String>(
@@ -59,12 +60,13 @@ class _DefaultCurrencyDialogState extends State<DefaultCurrencyDialog> {
               },
             ),
             const SizedBox(height: 12),
-            Text(
+            const Text(
               'Changing your default currency applies to new groups only. '
               'Existing groups keep their own currency.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.outline,
-                  ),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: AppColors.muted,
+              ),
             ),
           ],
         ),
@@ -162,14 +164,20 @@ class _GroupCurrencyDialogState extends State<GroupCurrencyDialog> {
           children: [
             Text(
               'Current currency: $currentLabel',
-              style: const TextStyle(fontWeight: FontWeight.w600),
+              style: const TextStyle(
+                fontWeight: FontWeight.w700,
+                color: AppColors.ink,
+              ),
             ),
             const SizedBox(height: 12),
             Text(
               'This currency is shared across ${widget.groupName} so all '
               'members see the same currency. Only the group creator can '
               'change it.',
-              style: Theme.of(context).textTheme.bodyMedium,
+              style: const TextStyle(
+                fontSize: 14,
+                color: AppColors.muted,
+              ),
             ),
           ],
         ),
@@ -192,6 +200,7 @@ class _GroupCurrencyDialogState extends State<GroupCurrencyDialog> {
             Text(
               'Choose the shared currency for ${widget.groupName}. All group '
               'members will see this currency.',
+              style: const TextStyle(color: AppColors.muted, fontSize: 14),
             ),
             const SizedBox(height: 16),
             DropdownButtonFormField<String>(
@@ -199,7 +208,6 @@ class _GroupCurrencyDialogState extends State<GroupCurrencyDialog> {
               isExpanded: true,
               decoration: const InputDecoration(
                 labelText: 'Group currency',
-                border: OutlineInputBorder(),
               ),
               items: supportedCurrencies.map((option) {
                 return DropdownMenuItem<String>(
@@ -214,12 +222,13 @@ class _GroupCurrencyDialogState extends State<GroupCurrencyDialog> {
               },
             ),
             const SizedBox(height: 12),
-            Text(
+            const Text(
               'Changing currency updates the label only and does not convert '
               'or change any stored amounts.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                    color: Theme.of(context).colorScheme.outline,
-                  ),
+              style: TextStyle(
+                fontSize: 12.5,
+                color: AppColors.muted,
+              ),
             ),
           ],
         ),

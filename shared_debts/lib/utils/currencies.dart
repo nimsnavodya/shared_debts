@@ -3,10 +3,12 @@ class CurrencyOption {
   const CurrencyOption({
     required this.code,
     required this.name,
+    this.minorUnits = 2,
   });
 
   final String code;
   final String name;
+  final int minorUnits;
 
   String get displayLabel => '$code — $name';
 }
@@ -23,7 +25,7 @@ const List<CurrencyOption> supportedCurrencies = [
   CurrencyOption(code: 'CAD', name: 'Canadian Dollar'),
   CurrencyOption(code: 'SGD', name: 'Singapore Dollar'),
   CurrencyOption(code: 'AED', name: 'UAE Dirham'),
-  CurrencyOption(code: 'JPY', name: 'Japanese Yen'),
+  CurrencyOption(code: 'JPY', name: 'Japanese Yen', minorUnits: 0),
 ];
 
 /// Default currency used for new profiles and existing groups without a currency.
@@ -52,3 +54,7 @@ CurrencyOption? currencyOptionFor(String? code) {
   }
   return null;
 }
+
+/// Returns the number of minor (decimal) units for [code] (0 for JPY, 2 default).
+int currencyMinorUnits(String? code) =>
+    currencyOptionFor(code)?.minorUnits ?? 2;

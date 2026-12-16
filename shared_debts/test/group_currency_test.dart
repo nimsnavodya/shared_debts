@@ -267,7 +267,11 @@ void main() {
         );
 
         final auth = _TestAuthService(
-          testUser: _FakeUser(uid: 'alice', displayName: 'Alice'),
+          testUser: _FakeUser(
+            uid: 'alice',
+            displayName: 'Alice',
+            photoURL: 'https://example.com/avatar.png',
+          ),
         );
 
         await tester.pumpWidget(
@@ -287,6 +291,15 @@ void main() {
         expect(find.text('Currency not set'), findsNothing);
         expect(find.text('Choose currency'), findsNothing);
         expect(find.text('LKR'), findsOneWidget);
+
+        // Profile avatar displays user's initial ('A' for Alice)
+        expect(
+          find.descendant(
+            of: find.byType(CircleAvatar),
+            matching: find.text('A'),
+          ),
+          findsOneWidget,
+        );
 
         // Profile menu is visible on GroupsScreen and shows Default currency (LKR)
         await tester.tap(find.byType(PopupMenuButton<String>));
@@ -405,13 +418,13 @@ void main() {
 
         expect(find.text('Choose currency'), findsNothing);
         expect(find.text('Currency not set'), findsNothing);
-        expect(find.text('Currency (LKR)'), findsOneWidget);
-        expect(find.text('Is owed LKR 160'), findsOneWidget);
-        expect(find.text('Owes LKR 160'), findsOneWidget);
-        expect(find.text('Bob pays Alice (You) — LKR 160'), findsOneWidget);
-        expect(find.text('Bob → Alice (You): LKR 25'), findsOneWidget);
+        expect(find.text('LKR'), findsOneWidget);
+        expect(find.bySemanticsLabel('You will receive LKR 160'), findsOneWidget);
+        expect(find.bySemanticsLabel('Bob needs to pay LKR 160'), findsOneWidget);
+        expect(find.text('Bob needs to pay you — LKR 160'), findsOneWidget);
+        expect(find.text('Bob → You: LKR 25'), findsOneWidget);
         expect(find.text('LKR 200'), findsOneWidget);
-        expect(find.text('Paid by You · Split 2 ways'), findsOneWidget);
+        expect(find.text('Paid by you · Split 2 ways'), findsOneWidget);
         expect(find.text('You: LKR 100 · Bob: LKR 100'), findsOneWidget);
 
         // Tap trip expense to view full share breakdown
@@ -433,7 +446,7 @@ void main() {
         await tester.drag(find.byType(CustomScrollView), const Offset(0, 800));
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('Currency (LKR)'));
+        await tester.tap(find.text('LKR'));
         await tester.pumpAndSettle();
 
         await tester.tap(find.byType(DropdownButtonFormField<String>));
@@ -458,11 +471,11 @@ void main() {
         await tester.pumpAndSettle();
 
         // Group Details immediately updates to USD with identical numbers
-        expect(find.text('Currency (USD)'), findsOneWidget);
-        expect(find.text('Is owed USD 160'), findsOneWidget);
-        expect(find.text('Owes USD 160'), findsOneWidget);
-        expect(find.text('Bob pays Alice (You) — USD 160'), findsOneWidget);
-        expect(find.text('Bob → Alice (You): USD 25'), findsOneWidget);
+        expect(find.text('USD'), findsOneWidget);
+        expect(find.bySemanticsLabel('You will receive USD 160'), findsOneWidget);
+        expect(find.bySemanticsLabel('Bob needs to pay USD 160'), findsOneWidget);
+        expect(find.text('Bob needs to pay you — USD 160'), findsOneWidget);
+        expect(find.text('Bob → You: USD 25'), findsOneWidget);
         expect(find.text('USD 200'), findsOneWidget);
 
         // Open Activity history -> shows USD
@@ -491,15 +504,15 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(find.text('Currency (USD)'), findsOneWidget);
-        expect(find.text('Is owed USD 160'), findsOneWidget);
-        expect(find.text('Owes USD 160'), findsOneWidget);
-        expect(find.text('Bob (You) pays Alice — USD 160'), findsOneWidget);
+        expect(find.text('USD'), findsOneWidget);
+        expect(find.bySemanticsLabel('Alice will receive USD 160'), findsOneWidget);
+        expect(find.bySemanticsLabel('You need to pay USD 160'), findsOneWidget);
+        expect(find.text('You need to pay Alice — USD 160'), findsOneWidget);
         expect(find.text('Paid by Alice · Split 2 ways'), findsOneWidget);
         expect(find.text('Alice: USD 100 · You: USD 100'), findsOneWidget);
 
-        // Bob taps Currency (USD) -> read-only dialog, cannot change it
-        await tester.tap(find.text('Currency (USD)'));
+        // Bob taps USD currency button -> read-only dialog, cannot change it
+        await tester.tap(find.text('USD'));
         await tester.pumpAndSettle();
 
         expect(find.text('Current currency: USD — US Dollar'), findsOneWidget);
@@ -527,7 +540,7 @@ class _TestAuthService extends AuthService {
 }
 
 class _FakeUser implements User {
-  _FakeUser({required this.uid, this.displayName});
+  _FakeUser({required this.uid, this.displayName, this.photoURL});
 
   @override
   final String uid;
@@ -539,7 +552,7 @@ class _FakeUser implements User {
   String? get email => null;
 
   @override
-  String? get photoURL => null;
+  final String? photoURL;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

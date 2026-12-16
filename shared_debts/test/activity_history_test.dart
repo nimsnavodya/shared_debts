@@ -536,20 +536,20 @@ void main() {
 
       // Verify Activity screen opened with activities
       expect(find.text('Kandy Trip'), findsOneWidget);
-      expect(find.text('Alice (You) confirmed a payment'), findsOneWidget);
+      expect(find.text('You confirmed a payment'), findsOneWidget);
       expect(find.text('From Bob'), findsOneWidget);
       expect(find.text('Bob sent a payment request'), findsOneWidget);
-      expect(find.text('Alice (You) added a trip expense'), findsOneWidget);
-      expect(find.textContaining('Lunch'), findsOneWidget);
+      expect(find.text('You added a trip expense'), findsOneWidget);
+      expect(find.text('Lunch · Paid by you'), findsOneWidget);
       expect(find.text('Bob joined the group'), findsOneWidget);
 
       // Scroll down to verify older backfilled debt also appears
       await tester.scrollUntilVisible(
-        find.text('Alice (You) added a debt'),
+        find.text('You added a debt'),
         200,
       );
-      expect(find.text('Alice (You) added a debt'), findsOneWidget);
-      expect(find.text('Bob owes Alice (You)'), findsOneWidget);
+      expect(find.text('You added a debt'), findsOneWidget);
+      expect(find.text('Bob needs to pay you'), findsOneWidget);
       expect(find.text('Bus fare'), findsOneWidget);
 
       // Raw UIDs must NEVER appear anywhere

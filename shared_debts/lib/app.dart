@@ -6,6 +6,7 @@ import 'screens/sign_in_screen.dart';
 import 'services/auth_service.dart';
 import 'services/group_service.dart';
 import 'services/reminder_service.dart';
+import 'theme/app_theme.dart';
 
 class SharedDebtsApp extends StatelessWidget {
   const SharedDebtsApp({
@@ -26,10 +27,7 @@ class SharedDebtsApp extends StatelessWidget {
     return MaterialApp(
       title: 'Shared Debts',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF167D68)),
-        useMaterial3: true,
-      ),
+      theme: buildAppTheme(),
       home: home ??
           _AuthGate(
             authService: authService ?? AuthService(),
