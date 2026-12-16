@@ -305,6 +305,16 @@ class ReminderService {
     }
   }
 
+  Future<void> cancelForGroup(String groupId) async {
+    if (groupId.trim().isEmpty) return;
+    _scheduledSignatures.remove(groupId);
+    try {
+      await _scheduler.cancelReminder(notificationIdForGroup(groupId));
+    } catch (e) {
+      debugPrint('ReminderService: Error cancelling reminder for deleted group: $e');
+    }
+  }
+
   Future<void> clearOnSignOut() async {
     _scheduledSignatures.clear();
     _permissionCheckedThisSession = false;

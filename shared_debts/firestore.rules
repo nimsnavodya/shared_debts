@@ -17,6 +17,13 @@ service cloud.firestore {
     // Groups collection
     // ---------------------------------------------------------------------
     match /groups/{groupId} {
+      function isGroupCreator() {
+        return isSignedIn()
+          && exists(/databases/$(database)/documents/groups/$(groupId))
+          && get(/databases/$(database)/documents/groups/$(groupId)).data.creatorId == request.auth.uid
+          && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+      }
+
       // 1. Read – only members of the group may read it (including list queries)
       allow read: if isSignedIn() && request.auth.uid in resource.data.memberIds;
 
@@ -96,8 +103,10 @@ service cloud.firestore {
                        )
                      );
 
-      // 4. Delete – not allowed yet (features not implemented)
-      allow delete: if false;
+      // 4. Delete – only the group creator may permanently delete this group.
+      allow delete: if isSignedIn()
+                     && request.auth.uid == resource.data.creatorId
+                     && request.auth.uid in resource.data.memberIds;
 
       // ---------------------------------------------------------------------
       // Debts subcollection
@@ -123,8 +132,9 @@ service cloud.firestore {
                       && request.resource.data.debtorId in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds
                       && request.resource.data.creditorId in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
 
-        // Prevent users from changing or deleting debt records for now
-        allow update, delete: if false;
+        // Prevent edits; allow deletion only by this group's creator (for group deletion)
+        allow update: if false;
+        allow delete: if isGroupCreator();
       }
 
       // ---------------------------------------------------------------------
@@ -170,8 +180,8 @@ service cloud.firestore {
                         )
                       );
 
-        // Keep payment history intact; never delete payment records
-        allow delete: if false;
+        // Keep payment history intact; allow deletion only by this group's creator (for group deletion)
+        allow delete: if isGroupCreator();
       }
 
       // ---------------------------------------------------------------------
@@ -279,8 +289,9 @@ service cloud.firestore {
                            request.resource.data.shares
                          );
 
-        // Prevent changing or deleting expenses for now
-        allow update, delete: if false;
+        // Prevent edits; allow deletion only by this group's creator (for group deletion)
+        allow update: if false;
+        allow delete: if isGroupCreator();
       }
 
       // ---------------------------------------------------------------------
@@ -455,8 +466,9 @@ service cloud.firestore {
                         || (request.resource.data.type == 'member_joined' && validMemberJoinedActivity(request.resource.data))
                       );
 
-        // Activity history is strictly immutable
-        allow update, delete: if false;
+        // Activity history cannot be edited; allow deletion only by this group's creator (for group deletion)
+        allow update: if false;
+        allow delete: if isGroupCreator();
       }
     }
 
@@ -472,9 +484,14 @@ service cloud.firestore {
                      && exists(/databases/$(database)/documents/groups/$(request.resource.data.groupId))
                      && request.auth.uid in get(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.memberIds;
 
-      // Allow get (single document lookup by token), but disallow list (browsing invitations)
+      // Allow get (single document lookup by token).
+      // Allow list ONLY when querying invitations for a specific group owned by the caller (used when deleting the group).
       allow get: if isSignedIn();
-      allow list: if false;
+      allow list: if isSignedIn()
+                   && resource.data.groupId is string
+                   && exists(/databases/$(database)/documents/groups/$(resource.data.groupId))
+                   && get(/databases/$(database)/documents/groups/$(resource.data.groupId)).data.creatorId == request.auth.uid
+                   && request.auth.uid in get(/databases/$(database)/documents/groups/$(resource.data.groupId)).data.memberIds;
 
       // Only the invitation creator, an existing member of the group, or the invited
       // user consuming this exact token inside the atomic join batch can delete it.

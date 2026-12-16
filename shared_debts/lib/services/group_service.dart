@@ -535,6 +535,112 @@ class GroupService {
   }
 
   // ---------------------------------------------------------------
+  //  Permanent Group Deletion (creator-only, batched & retryable)
+  // ---------------------------------------------------------------
+
+  static const int _deleteBatchSize = 200;
+
+  Future<void> _deleteQueryInBatches(
+    FirebaseFirestore firestore,
+    Query<Map<String, dynamic>> query,
+  ) async {
+    while (true) {
+      final snapshot = await query.limit(_deleteBatchSize).get();
+      if (snapshot.docs.isEmpty) break;
+      final batch = firestore.batch();
+      for (final doc in snapshot.docs) {
+        batch.delete(doc.reference);
+      }
+      await batch.commit();
+      if (snapshot.docs.length < _deleteBatchSize) break;
+    }
+  }
+
+  /// Permanently deletes a group and all records belonging to it:
+  /// debts, payments, trip expenses, activity history, and invitation links,
+  /// deleting the group document last so any partial failure can be safely
+  /// retried.
+  ///
+  /// Only the group creator may delete the group. Personal user preferences in
+  /// `users/{userId}` and unrelated groups are never modified.
+  Future<void> deleteGroup({
+    required String groupId,
+    required String userId,
+  }) async {
+    final cleanGroupId = groupId.trim();
+    final cleanUserId = userId.trim();
+    if (cleanGroupId.isEmpty || cleanUserId.isEmpty) {
+      throw Exception('Group ID and user ID are required');
+    }
+
+    final firestore = _firestore;
+    if (firestore != null) {
+      final groupRef = firestore.collection('groups').doc(cleanGroupId);
+      final groupDoc = await groupRef.get();
+      if (!groupDoc.exists) {
+        // Already deleted (safe idempotent retry)
+        return;
+      }
+
+      final data = groupDoc.data();
+      final creatorId = data?['creatorId'] as String? ?? '';
+      final memberIds = data?['memberIds'] is List
+          ? List<String>.from(data!['memberIds'] as List)
+          : const <String>[];
+      if (creatorId != cleanUserId || !memberIds.contains(cleanUserId)) {
+        throw Exception('Only the group creator can delete this group');
+      }
+
+      // 1. Delete all related subcollections & invitations in safe batches first
+      await _deleteQueryInBatches(firestore, groupRef.collection('debts'));
+      await _deleteQueryInBatches(firestore, groupRef.collection('payments'));
+      await _deleteQueryInBatches(firestore, groupRef.collection('expenses'));
+      await _deleteQueryInBatches(firestore, groupRef.collection('activities'));
+      await _deleteQueryInBatches(
+        firestore,
+        firestore
+            .collection('invitations')
+            .where('groupId', isEqualTo: cleanGroupId),
+      );
+
+      // 2. Delete the group document last, only after related records succeeded
+      await groupRef.delete();
+      return;
+    }
+
+    // In-memory fallback
+    final idx = _inMemoryGroups.indexWhere((g) => g.id == cleanGroupId);
+    if (idx == -1) {
+      throw Exception('Group not found');
+    }
+    final existing = _inMemoryGroups[idx];
+    if (existing.creatorId != cleanUserId ||
+        !existing.memberIds.contains(cleanUserId)) {
+      throw Exception('Only the group creator can delete this group');
+    }
+
+    // Remove all records belonging to this group first, then the group itself
+    _inMemoryDebts.remove(cleanGroupId);
+    _inMemoryDebtControllers[cleanGroupId]?.add(const []);
+
+    _inMemoryPayments.remove(cleanGroupId);
+    _inMemoryPaymentControllers[cleanGroupId]?.add(const []);
+
+    _inMemoryExpenses.remove(cleanGroupId);
+    _inMemoryExpenseControllers[cleanGroupId]?.add(const []);
+
+    _inMemoryActivities.remove(cleanGroupId);
+    _inMemoryActivityControllers[cleanGroupId]?.add(const []);
+
+    _inMemoryInvitations.removeWhere(
+      (_, inv) => inv['groupId'] == cleanGroupId,
+    );
+
+    _inMemoryGroups.removeAt(idx);
+    _getInMemoryController().add(List.unmodifiable(_inMemoryGroups));
+  }
+
+  // ---------------------------------------------------------------
   //  Invitations
   // ---------------------------------------------------------------
 

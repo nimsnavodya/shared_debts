@@ -63,6 +63,29 @@ async function listDocs(uid, path) {
   return { ok: res.ok, status: res.status, text: await res.text() };
 }
 
+async function queryInvitationsByGroup(uid, groupId) {
+  const res = await fetch(`${HOST}/v1/${DB}:runQuery`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...makeAuthHeader(uid),
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'invitations' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'groupId' },
+            op: 'EQUAL',
+            value: str(groupId),
+          },
+        },
+      },
+    }),
+  });
+  return { ok: res.ok, status: res.status, text: await res.text() };
+}
+
 async function deleteDoc(uid, path) {
   const res = await fetch(`${HOST}/v1/${DB}/${path}`, {
     method: 'DELETE',
@@ -321,8 +344,8 @@ await runTest('1. Invitations + Atomic 3-write join batch (group update + member
     ]),
     'activities cannot be updated'
   );
-  assertDenied(await deleteDoc('alice', 'groups/g1/activities/member_joined_TOK_USED_001'), 'activities cannot be deleted by alice');
-  assertDenied(await deleteDoc('bob', 'groups/g1/activities/member_joined_TOK_USED_001'), 'activities cannot be deleted by bob');
+  assertDenied(await deleteDoc('bob', 'groups/g1/activities/member_joined_TOK_USED_001'), 'activities cannot be deleted by non-creator bob');
+  assertDenied(await deleteDoc('outsider', 'groups/g1/activities/member_joined_TOK_USED_001'), 'activities cannot be deleted by outsider');
 });
 
 await runTest('2. Debts + debt_added activity rules (including actorName rejection)', async () => {
@@ -527,12 +550,13 @@ await runTest('3. Trip expenses + expense_added rules', async () => {
     'valid trip expense_added batch allowed'
   );
 
-  // Expense update/delete denied
+  // Expense update denied for everyone; delete denied for non-creators and outsiders
   assertDenied(
     await commit('alice', [updateWrite('groups/t1/expenses/e1', { title: str('Edited') }, ['title'])]),
     'expense update denied'
   );
-  assertDenied(await deleteDoc('alice', 'groups/t1/expenses/e1'), 'expense delete denied');
+  assertDenied(await deleteDoc('bob', 'groups/t1/expenses/e1'), 'non-creator expense delete denied');
+  assertDenied(await deleteDoc('outsider', 'groups/t1/expenses/e1'), 'outsider expense delete denied');
 
   // Trip expense on shared group -> DENY
   assertDenied(
@@ -663,8 +687,9 @@ await runTest('4. Payments + payment_requested / payment_confirmed / payment_can
     'recipient confirms payment atomically'
   );
 
-  // Payment cannot be deleted or re-updated after confirmation
-  assertDenied(await deleteDoc('alice', 'groups/g1/payments/p1'), 'payment delete denied');
+  // Payment cannot be deleted by non-creators/outsiders or re-updated after confirmation
+  assertDenied(await deleteDoc('bob', 'groups/g1/payments/p1'), 'non-creator payment delete denied');
+  assertDenied(await deleteDoc('outsider', 'groups/g1/payments/p1'), 'outsider payment delete denied');
   assertDenied(
     await commit('bob', [
       updateWrite('groups/g1/payments/p1', { status: str('cancelled'), cancelledBy: str('bob') }, ['status', 'cancelledBy'], ['cancelledAt']),
@@ -1008,6 +1033,148 @@ await runTest('6. Personal default currency & creator-only group currency rules'
   // Unused app_settings / app_admins collections remain closed (default deny)
   assertDenied(await getDoc('alice', 'app_settings/currency'), 'removed app_settings denied');
   assertDenied(await getDoc('alice', 'app_admins/alice'), 'removed app_admins denied');
+});
+
+await runTest('7. Creator-only permanent group deletion (subcollections, invitations, and group doc)', async () => {
+  // Seed group g1 (creator: alice, members: alice, bob) and group g2 (creator: bob, members: bob, alice)
+  // plus debts, payments, expenses, activities, invitations (created by both alice and bob), and personal user docs.
+  await commit(null, [
+    setWrite('groups/g1', {
+      name: str('Ella Trip'),
+      kind: str('trip'),
+      creatorId: str('alice'),
+      memberIds: arr([str('alice'), str('bob')]),
+      memberNames: map({ alice: str('Alice'), bob: str('Bob') }),
+      currency: str('LKR'),
+    }),
+    setWrite('groups/g1/debts/d1', {
+      groupId: str('g1'),
+      debtorId: str('bob'),
+      creditorId: str('alice'),
+      amount: num(100),
+      creatorId: str('alice'),
+      status: str('open'),
+    }),
+    setWrite('groups/g1/payments/p1', {
+      groupId: str('g1'),
+      payerId: str('bob'),
+      recipientId: str('alice'),
+      amount: num(50),
+      status: str('confirmed'),
+      createdBy: str('bob'),
+    }),
+    setWrite('groups/g1/expenses/e1', {
+      groupId: str('g1'),
+      title: str('Hotel'),
+      amount: num(200),
+      paidById: str('alice'),
+      participantIds: arr([str('alice'), str('bob')]),
+      shares: map({ alice: num(100), bob: num(100) }),
+      creatorId: str('alice'),
+    }),
+    setWrite('groups/g1/activities/debt_added_d1', {
+      groupId: str('g1'),
+      type: str('debt_added'),
+      actorId: str('alice'),
+      recordId: str('d1'),
+      targetUserId: str('bob'),
+      debtorId: str('bob'),
+      creditorId: str('alice'),
+      amount: num(100),
+    }),
+    setWrite('invitations/INV_G1_ALICE', {
+      groupId: str('g1'),
+      creatorId: str('alice'),
+    }),
+    setWrite('invitations/INV_G1_BOB', {
+      groupId: str('g1'),
+      creatorId: str('bob'),
+    }),
+    setWrite('groups/g2', {
+      name: str('Bob Group'),
+      kind: str('shared'),
+      creatorId: str('bob'),
+      memberIds: arr([str('bob'), str('alice')]),
+      currency: str('LKR'),
+    }),
+    setWrite('groups/g2/debts/d2', {
+      groupId: str('g2'),
+      debtorId: str('alice'),
+      creditorId: str('bob'),
+      amount: num(80),
+      creatorId: str('bob'),
+      status: str('open'),
+    }),
+    setWrite('invitations/INV_G2_BOB', {
+      groupId: str('g2'),
+      creatorId: str('bob'),
+    }),
+    setWrite('users/alice', {
+      defaultCurrency: str('LKR'),
+      reminderEnabled: boolVal(true),
+      reminderIntervalDays: intVal(14),
+    }),
+  ], { admin: true });
+
+  // Unfiltered listing of invitations is still denied even for creators
+  assertDenied(await listDocs('alice', 'invitations'), 'unfiltered invitations list denied for alice');
+  assertDenied(await listDocs('bob', 'invitations'), 'unfiltered invitations list denied for bob');
+
+  // Non-creator member (bob) and outsider CANNOT query g1 invitations or delete g1 records
+  assertDenied(await queryInvitationsByGroup('bob', 'g1'), 'non-creator bob cannot list g1 invitations');
+  assertDenied(await queryInvitationsByGroup('outsider', 'g1'), 'outsider cannot list g1 invitations');
+  assertDenied(await deleteDoc('bob', 'groups/g1/debts/d1'), 'non-creator bob cannot delete g1 debt');
+  assertDenied(await deleteDoc('bob', 'groups/g1/payments/p1'), 'non-creator bob cannot delete g1 payment');
+  assertDenied(await deleteDoc('bob', 'groups/g1/expenses/e1'), 'non-creator bob cannot delete g1 expense');
+  assertDenied(await deleteDoc('bob', 'groups/g1/activities/debt_added_d1'), 'non-creator bob cannot delete g1 activity');
+  assertDenied(await deleteDoc('bob', 'groups/g1'), 'non-creator bob cannot delete g1');
+  assertDenied(await deleteDoc('outsider', 'groups/g1'), 'outsider cannot delete g1');
+
+  // Creator alice CANNOT delete Bob's group g2 or g2's records or g2's invitations query
+  assertDenied(await queryInvitationsByGroup('alice', 'g2'), 'alice cannot list invitations for g2 she did not create');
+  assertDenied(await deleteDoc('alice', 'groups/g2/debts/d2'), 'alice cannot delete g2 debt');
+  assertDenied(await deleteDoc('alice', 'groups/g2'), 'alice cannot delete g2');
+
+  // Seed 25 extra debts to verify multi-document batch deletes pass Firestore rules read caching
+  const extraDebtSeeds = [];
+  const extraDebtDeletes = [];
+  for (let i = 0; i < 25; i++) {
+    extraDebtSeeds.push(
+      setWrite(`groups/g1/debts/d_batch_${i}`, {
+        groupId: str('g1'),
+        debtorId: str('bob'),
+        creditorId: str('alice'),
+        amount: num(10 + i),
+        creatorId: str('alice'),
+        status: str('open'),
+      })
+    );
+    extraDebtDeletes.push(deleteWrite(`groups/g1/debts/d_batch_${i}`));
+  }
+  await commit(null, extraDebtSeeds, { admin: true });
+
+  // Creator alice CAN query g1 invitations (even ones created by bob) and batch-delete all g1 data, then delete g1 last
+  assertOk(await queryInvitationsByGroup('alice', 'g1'), 'creator alice queries g1 invitations');
+  assertOk(
+    await commit('alice', [
+      ...extraDebtDeletes,
+      deleteWrite('groups/g1/debts/d1'),
+      deleteWrite('groups/g1/payments/p1'),
+      deleteWrite('groups/g1/expenses/e1'),
+      deleteWrite('groups/g1/activities/debt_added_d1'),
+      deleteWrite('invitations/INV_G1_ALICE'),
+      deleteWrite('invitations/INV_G1_BOB'),
+    ]),
+    'creator alice deletes all g1 related records (31 docs) in a single batch'
+  );
+  assertOk(await deleteDoc('alice', 'groups/g1'), 'creator alice deletes g1 document last');
+
+  // Personal user doc remains untouched and cannot be deleted
+  assertOk(await getDoc('alice', 'users/alice'), 'alice personal settings still exist');
+  assertDenied(await deleteDoc('alice', 'users/alice'), 'alice personal settings still cannot be deleted');
+  // Other group g2 remains completely untouched
+  assertOk(await getDoc('bob', 'groups/g2'), 'g2 remains untouched');
+  assertOk(await getDoc('bob', 'groups/g2/debts/d2'), 'g2 debt remains untouched');
 });
 
 console.log(`\nFirestore Rules Emulator Tests: ${passed} passed, ${failed} failed`);

@@ -13,6 +13,7 @@ import '../utils/formatters.dart';
 import '../widgets/balances_summary_card.dart';
 import '../widgets/currency_dialogs.dart';
 import 'group_details_screen.dart';
+import 'personal_debts_screen.dart';
 
 class GroupsScreen extends StatefulWidget {
   const GroupsScreen({
@@ -389,6 +390,83 @@ class _GroupsScreenState extends State<GroupsScreen>
     }
   }
 
+  void _openPersonalDebts() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PersonalDebtsScreen(
+          authService: _authService,
+          groupService: _groupService,
+          reminderService: _reminderService,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPersonalDebtsButton() {
+    return Container(
+      decoration: AppColors.cardDecoration(radius: 16),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: _openPersonalDebts,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: AppColors.subtleSurface,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.people_outline,
+                    size: 18,
+                    color: AppColors.ink,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Personal debts',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.ink,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                      Text(
+                        'Balances by person across your groups',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.muted,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(
+                  Icons.chevron_right,
+                  size: 20,
+                  color: AppColors.hint,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   // -----------------------------------------------------------------
   //  Build
   // -----------------------------------------------------------------
@@ -522,6 +600,8 @@ class _GroupsScreenState extends State<GroupsScreen>
                       groups: const [],
                       groupService: _groupService,
                     ),
+                    const SizedBox(height: 12),
+                    _buildPersonalDebtsButton(),
                     const SizedBox(height: 18),
                     _EmptyGroups(
                       userName: user?.displayName,
@@ -545,6 +625,8 @@ class _GroupsScreenState extends State<GroupsScreen>
                           groups: groups,
                           groupService: _groupService,
                         ),
+                        const SizedBox(height: 12),
+                        _buildPersonalDebtsButton(),
                         const SizedBox(height: 18),
                         const Text(
                           'Your groups',

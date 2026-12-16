@@ -338,6 +338,39 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     }
   }
 
+  Future<void> _confirmAndDeleteGroup(Group group) async {
+    final userId = _currentUser?.uid;
+    if (userId == null ||
+        userId.isEmpty ||
+        userId != group.creatorId ||
+        !group.memberIds.contains(userId)) {
+      return;
+    }
+
+    final deleted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _DeleteGroupDialog(
+        groupName: group.name,
+        onConfirmDelete: () async {
+          await _groupService.deleteGroup(
+            groupId: group.id,
+            userId: userId,
+          );
+          await _reminderService.cancelForGroup(group.id);
+        },
+      ),
+    );
+
+    if (!mounted || deleted != true) return;
+
+    final messenger = ScaffoldMessenger.of(context);
+    Navigator.of(context).pop();
+    messenger.showSnackBar(
+      SnackBar(content: Text('Deleted "${group.name}"')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<Group?>(
@@ -351,6 +384,11 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         final groupCurrency = group.effectiveCurrency;
         _activeCurrency = groupCurrency;
         final isTrip = group.kind == GroupKind.trip;
+        final currentUid = _currentUser?.uid;
+        final isCreator = currentUid != null &&
+            currentUid.isNotEmpty &&
+            currentUid == group.creatorId &&
+            group.memberIds.contains(currentUid);
 
         return Scaffold(
           backgroundColor: AppColors.background,
@@ -398,6 +436,38 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                 tooltip: 'Add debt',
                 onPressed: _openAddDebtDialog,
               ),
+              if (isCreator)
+                PopupMenuButton<String>(
+                  icon: const Icon(Icons.more_vert),
+                  tooltip: 'Group menu',
+                  onSelected: (value) {
+                    if (value == 'delete_group') {
+                      _confirmAndDeleteGroup(group);
+                    }
+                  },
+                  itemBuilder: (context) => const [
+                    PopupMenuItem<String>(
+                      value: 'delete_group',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.delete_outline,
+                            size: 19,
+                            color: AppColors.negative,
+                          ),
+                          SizedBox(width: 10),
+                          Text(
+                            'Delete group',
+                            style: TextStyle(
+                              color: AppColors.negative,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
             ],
           ),
           floatingActionButton: FloatingActionButton.extended(
@@ -2598,6 +2668,136 @@ class _AddExpenseDialogState extends State<_AddExpenseDialog> {
           child: const Text('Add expense'),
         ),
       ],
+    );
+  }
+}
+
+class _DeleteGroupDialog extends StatefulWidget {
+  const _DeleteGroupDialog({
+    required this.groupName,
+    required this.onConfirmDelete,
+  });
+
+  final String groupName;
+  final Future<void> Function() onConfirmDelete;
+
+  @override
+  State<_DeleteGroupDialog> createState() => _DeleteGroupDialogState();
+}
+
+class _DeleteGroupDialogState extends State<_DeleteGroupDialog> {
+  bool _isDeleting = false;
+  String? _errorMessage;
+
+  Future<void> _handleDelete() async {
+    if (_isDeleting) return;
+    setState(() {
+      _isDeleting = true;
+      _errorMessage = null;
+    });
+
+    try {
+      await widget.onConfirmDelete();
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (e) {
+      if (!mounted) return;
+      final detail = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+      setState(() {
+        _isDeleting = false;
+        _errorMessage = detail.isNotEmpty
+            ? 'Could not finish deleting this group: $detail'
+            : 'Could not finish deleting this group. Please try again.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PopScope(
+      canPop: !_isDeleting,
+      child: AlertDialog(
+        title: Text('Delete ${widget.groupName}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Delete ${widget.groupName} for everyone? This removes the '
+                'group, debts, payments, expenses, activity history, and '
+                'invitation links. This cannot be undone.',
+                style: const TextStyle(
+                  fontSize: 14,
+                  height: 1.45,
+                  color: AppColors.muted,
+                ),
+              ),
+              if (_isDeleting) ...[
+                const SizedBox(height: 16),
+                const Row(
+                  children: [
+                    SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: AppColors.negative,
+                      ),
+                    ),
+                    SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        'Deleting group and related records...',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.ink,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              if (_errorMessage != null) ...[
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: AppColors.negativeSoft,
+                    border: Border.all(color: AppColors.negativeBorder),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    _errorMessage!,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: AppColors.negative,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed:
+                _isDeleting ? null : () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: _isDeleting ? null : _handleDelete,
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.negative,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Delete group'),
+          ),
+        ],
+      ),
     );
   }
 }

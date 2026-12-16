@@ -4,10 +4,18 @@ import 'package:flutter/material.dart';
 import 'app.dart';
 import 'firebase_options.dart';
 
-void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
+Future<void> _initializeFirebase() async {
+  if (Firebase.apps.isNotEmpty) return;
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
-  runApp(const SharedDebtsApp());
+}
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(
+    const SharedDebtsApp(
+      initializeApp: _initializeFirebase,
+    ),
+  );
 }

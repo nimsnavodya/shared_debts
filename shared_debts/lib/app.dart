@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'screens/groups_screen.dart';
 import 'screens/sign_in_screen.dart';
+import 'screens/startup_loading_screen.dart';
 import 'services/auth_service.dart';
 import 'services/group_service.dart';
 import 'services/reminder_service.dart';
@@ -14,12 +15,14 @@ class SharedDebtsApp extends StatelessWidget {
     this.authService,
     this.groupService,
     this.reminderService,
+    this.initializeApp,
     this.home,
   });
 
   final AuthService? authService;
   final GroupService? groupService;
   final ReminderService? reminderService;
+  final Future<void> Function()? initializeApp;
   final Widget? home;
 
   @override
@@ -29,37 +32,130 @@ class SharedDebtsApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(),
       home: home ??
-          _AuthGate(
-            authService: authService ?? AuthService(),
+          _StartupGate(
+            authService: authService,
             groupService: groupService,
             reminderService: reminderService,
+            initializeApp: initializeApp,
           ),
     );
   }
 }
 
-class _AuthGate extends StatelessWidget {
-  const _AuthGate({
-    required this.authService,
+class _StartupGate extends StatefulWidget {
+  const _StartupGate({
+    this.authService,
     this.groupService,
     this.reminderService,
+    this.initializeApp,
   });
 
-  final AuthService authService;
+  final AuthService? authService;
   final GroupService? groupService;
   final ReminderService? reminderService;
+  final Future<void> Function()? initializeApp;
+
+  @override
+  State<_StartupGate> createState() => _StartupGateState();
+}
+
+class _StartupGateState extends State<_StartupGate> {
+  late bool _isInitializing;
+  String? _initError;
+  AuthService? _authService;
+  Stream<User?>? _authStream;
+  int _attempt = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initializeApp != null) {
+      _isInitializing = true;
+      _runInitialization();
+    } else {
+      _isInitializing = false;
+      _setupAuthStream();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _StartupGate oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.authService != oldWidget.authService &&
+        !_isInitializing &&
+        _initError == null) {
+      _setupAuthStream();
+    }
+  }
+
+  void _setupAuthStream() {
+    final service = widget.authService ?? AuthService();
+    _authService = service;
+    _authStream = service.authStateChanges;
+  }
+
+  Future<void> _runInitialization() async {
+    final attempt = ++_attempt;
+    try {
+      await widget.initializeApp!();
+      if (!mounted || attempt != _attempt) return;
+      setState(() {
+        _isInitializing = false;
+        _initError = null;
+        _setupAuthStream();
+      });
+    } catch (e) {
+      debugPrint('StartupGate: Initialization failed: $e');
+      if (!mounted || attempt != _attempt) return;
+      setState(() {
+        _isInitializing = false;
+        _initError =
+            'Check your internet connection and try again.';
+      });
+    }
+  }
+
+  void _retryInitialization() {
+    setState(() {
+      _isInitializing = true;
+      _initError = null;
+    });
+    _runInitialization();
+  }
+
+  void _retryAuthCheck() {
+    setState(() {
+      _setupAuthStream();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    if (_isInitializing) {
+      return const StartupLoadingScreen();
+    }
+
+    if (_initError != null) {
+      return StartupLoadingScreen(
+        errorMessage: _initError,
+        onRetry: _retryInitialization,
+      );
+    }
+
+    final authService = _authService!;
     return StreamBuilder<User?>(
-      stream: authService.authStateChanges,
+      stream: _authStream,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const Scaffold(
-            body: Center(
-              child: CircularProgressIndicator(),
-            ),
+        if (snapshot.hasError) {
+          return StartupLoadingScreen(
+            errorMessage:
+                'Unable to check your sign-in status. Please try again.',
+            onRetry: _retryAuthCheck,
           );
+        }
+
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const StartupLoadingScreen();
         }
 
         final user = snapshot.data;
@@ -69,8 +165,8 @@ class _AuthGate extends StatelessWidget {
 
         return GroupsScreen(
           authService: authService,
-          groupService: groupService,
-          reminderService: reminderService,
+          groupService: widget.groupService,
+          reminderService: widget.reminderService,
         );
       },
     );

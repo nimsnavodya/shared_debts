@@ -12,6 +12,7 @@ abstract final class AppColors {
   static const Color ink = Color(0xFF141416);
   static const Color muted = Color(0xFF6E6E73);
   static const Color hint = Color(0xFF9A9AA3);
+  static const Color mintAccent = Color(0xFF43DDA9);
 
   // Restrained semantic colors for financial clarity and validation
   static const Color positive = Color(0xFF15803D);
