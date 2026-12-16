@@ -406,12 +406,23 @@ void main() {
         expect(find.text('Choose currency'), findsNothing);
         expect(find.text('Currency not set'), findsNothing);
         expect(find.text('Currency (LKR)'), findsOneWidget);
-        expect(find.text('+LKR 160'), findsOneWidget);
-        expect(find.text('-LKR 160'), findsOneWidget);
+        expect(find.text('Is owed LKR 160'), findsOneWidget);
+        expect(find.text('Owes LKR 160'), findsOneWidget);
         expect(find.text('Bob pays Alice (You) — LKR 160'), findsOneWidget);
         expect(find.text('Bob → Alice (You): LKR 25'), findsOneWidget);
         expect(find.text('LKR 200'), findsOneWidget);
-        expect(find.text('Alice (You): LKR 100 · Bob: LKR 100'), findsOneWidget);
+        expect(find.text('Paid by You · Split 2 ways'), findsOneWidget);
+        expect(find.text('You: LKR 100 · Bob: LKR 100'), findsOneWidget);
+
+        // Tap trip expense to view full share breakdown
+        await tester.tap(find.text('Hotel'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('You: LKR 100\nBob: LKR 100'),
+          findsOneWidget,
+        );
+        Navigator.of(tester.element(find.text('Shares'))).pop();
+        await tester.pumpAndSettle();
 
         await tester.scrollUntilVisible(find.text('Payment history'), 250);
         expect(find.text('LKR 100'), findsOneWidget);
@@ -448,8 +459,8 @@ void main() {
 
         // Group Details immediately updates to USD with identical numbers
         expect(find.text('Currency (USD)'), findsOneWidget);
-        expect(find.text('+USD 160'), findsOneWidget);
-        expect(find.text('-USD 160'), findsOneWidget);
+        expect(find.text('Is owed USD 160'), findsOneWidget);
+        expect(find.text('Owes USD 160'), findsOneWidget);
         expect(find.text('Bob pays Alice (You) — USD 160'), findsOneWidget);
         expect(find.text('Bob → Alice (You): USD 25'), findsOneWidget);
         expect(find.text('USD 200'), findsOneWidget);
@@ -481,9 +492,11 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Currency (USD)'), findsOneWidget);
-        expect(find.text('+USD 160'), findsOneWidget);
-        expect(find.text('-USD 160'), findsOneWidget);
+        expect(find.text('Is owed USD 160'), findsOneWidget);
+        expect(find.text('Owes USD 160'), findsOneWidget);
         expect(find.text('Bob (You) pays Alice — USD 160'), findsOneWidget);
+        expect(find.text('Paid by Alice · Split 2 ways'), findsOneWidget);
+        expect(find.text('Alice: USD 100 · You: USD 100'), findsOneWidget);
 
         // Bob taps Currency (USD) -> read-only dialog, cannot change it
         await tester.tap(find.text('Currency (USD)'));

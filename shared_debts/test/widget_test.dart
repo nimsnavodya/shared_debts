@@ -814,7 +814,7 @@ void main() {
     expect(find.text('Pending'), findsOneWidget);
     expect(find.text('Cancel'), findsOneWidget);
     expect(find.text('Confirm'), findsNothing);
-    expect(find.text('-LKR 400'), findsOneWidget);
+    expect(find.text('Owes LKR 400'), findsOneWidget);
 
     // 2. Recipient ('user_b') views GroupDetailsScreen and confirms
     final recipientAuth = _TestAuthService(
@@ -839,8 +839,8 @@ void main() {
     // Balance updated to LKR 250 remaining, partial status shown, history recorded
     expect(find.text('Payment history'), findsOneWidget);
     expect(find.text('Confirmed'), findsOneWidget);
-    expect(find.text('-LKR 250'), findsOneWidget);
-    expect(find.text('+LKR 250'), findsOneWidget);
+    expect(find.text('Owes LKR 250'), findsOneWidget);
+    expect(find.text('Is owed LKR 250'), findsOneWidget);
     expect(find.text('Partial (LKR 250 left)'), findsOneWidget);
   });
 
@@ -1199,9 +1199,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Lunch'), findsOneWidget);
-    expect(find.text('Paid by Nimsara (You) · Split 2 ways'), findsOneWidget);
-    expect(find.text('+LKR 50'), findsOneWidget);
-    expect(find.text('-LKR 50'), findsOneWidget);
+    expect(find.text('Paid by You · Split 2 ways'), findsOneWidget);
+    expect(find.text('You: LKR 50 · Member 2: LKR 50'), findsOneWidget);
+    expect(find.text('Is owed LKR 50'), findsOneWidget);
+    expect(find.text('Owes LKR 50'), findsOneWidget);
     expect(find.text('Member 2 pays Nimsara (You) — LKR 50'), findsOneWidget);
   });
 }

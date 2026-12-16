@@ -185,31 +185,13 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
                             children: [
                               if (isActivityRulesPending)
                                 _buildRulesPendingBanner(context),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                                child: Text(
-                                  '${timeline.length} '
-                                  '${timeline.length == 1 ? 'activity' : 'activities'}'
-                                  ' · Newest first',
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodySmall
-                                      ?.copyWith(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .outline,
-                                        fontWeight: FontWeight.w500,
-                                      ),
-                                ),
-                              ),
                               Expanded(
                                 child: ListView.separated(
                                   padding:
-                                      const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                                      const EdgeInsets.fromLTRB(16, 10, 16, 20),
                                   itemCount: timeline.length,
                                   separatorBuilder: (_, _) =>
-                                      const SizedBox(height: 8),
+                                      const SizedBox(height: 6),
                                   itemBuilder: (context, index) {
                                     return _buildActivityCard(
                                       context,
@@ -335,6 +317,74 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
     );
   }
 
+  void _showActivityDetails(
+    BuildContext context,
+    GroupActivity activity,
+    _ActivityPresentation style,
+    String timeLabel,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                style.headline,
+                style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+              ),
+              const SizedBox(height: 10),
+              if (style.amountBadge != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    'Amount: ${style.amountBadge!}',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: style.accentColor,
+                    ),
+                  ),
+                ),
+              if (style.fullDetail.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    style.fullDetail,
+                    style: const TextStyle(fontSize: 13.5),
+                  ),
+                ),
+              if (activity.note != null && activity.note!.trim().isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    'Note: ${activity.note!.trim()}',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: Colors.grey.shade700,
+                    ),
+                  ),
+                ),
+              Text(
+                timeLabel,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: Colors.grey.shade600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildActivityCard(
     BuildContext context,
     Group group,
@@ -351,7 +401,7 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
       elevation: 0,
       margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         side: BorderSide(
           color: Theme.of(context)
               .colorScheme
@@ -359,106 +409,107 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
               .withValues(alpha: 0.5),
         ),
       ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            CircleAvatar(
-              radius: 19,
-              backgroundColor: style.accentColor.withValues(alpha: 0.12),
-              child: Icon(
-                style.icon,
-                size: 20,
-                color: style.accentColor,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () => _showActivityDetails(context, activity, style, timeLabel),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              CircleAvatar(
+                radius: 15,
+                backgroundColor: style.accentColor.withValues(alpha: 0.12),
+                child: Icon(
+                  style.icon,
+                  size: 16,
+                  color: style.accentColor,
+                ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Text(
-                          style.headline,
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 14,
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            style.headline,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13.5,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                      ),
-                      if (style.amountBadge != null) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: style.accentColor.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
+                        if (style.amountBadge != null) ...[
+                          const SizedBox(width: 8),
+                          Text(
                             style.amountBadge!,
                             style: TextStyle(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13.5,
                               color: style.accentColor,
                             ),
                           ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        if (style.detail.isNotEmpty) ...[
+                          Flexible(
+                            child: Text(
+                              style.detail,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.grey.shade700,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          Text(
+                            ' · ',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Colors.grey.shade500,
+                            ),
+                          ),
+                        ],
+                        Text(
+                          timeLabel,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: Colors.grey.shade600,
+                          ),
                         ),
                       ],
-                    ],
-                  ),
-                  if (style.detail.isNotEmpty) ...[
-                    const SizedBox(height: 3),
-                    Text(
-                      style.detail,
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: Colors.grey.shade800,
-                      ),
                     ),
-                  ],
-                  if (activity.note != null &&
-                      activity.note!.trim().isNotEmpty) ...[
-                    const SizedBox(height: 3),
-                    Text(
-                      activity.note!.trim(),
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontStyle: FontStyle.italic,
-                        color: Colors.grey.shade600,
-                      ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.schedule,
-                        size: 13,
-                        color: Colors.grey.shade500,
-                      ),
-                      const SizedBox(width: 4),
+                    if (activity.note != null &&
+                        activity.note!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 2),
                       Text(
-                        timeLabel,
+                        activity.note!.trim(),
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 11.5,
+                          fontStyle: FontStyle.italic,
                           color: Colors.grey.shade600,
                         ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -479,11 +530,13 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
       case GroupActivityType.debtAdded:
         final debtor = _resolveName(group, activity.debtorId);
         final creditor = _resolveName(group, activity.creditorId);
+        final detail = '$debtor owes $creditor';
         return _ActivityPresentation(
           icon: Icons.swap_horiz,
           accentColor: Theme.of(context).colorScheme.primary,
           headline: '$actor added a debt',
-          detail: '$debtor owes $creditor',
+          detail: detail,
+          fullDetail: detail,
           amountBadge: amountText,
         );
 
@@ -498,7 +551,8 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
           icon: Icons.receipt_long_outlined,
           accentColor: Colors.teal.shade700,
           headline: '$actor added a trip expense',
-          detail: '$title · Paid by $payer$splitSuffix',
+          detail: '$title · Paid by $payer',
+          fullDetail: '$title · Paid by $payer$splitSuffix',
           amountBadge: amountText,
         );
 
@@ -507,11 +561,13 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
           group,
           activity.recipientId ?? activity.targetUserId,
         );
+        final detail = 'To $recipient';
         return _ActivityPresentation(
           icon: Icons.send_outlined,
           accentColor: Colors.orange.shade800,
           headline: '$actor sent a payment request',
-          detail: 'To $recipient',
+          detail: detail,
+          fullDetail: detail,
           amountBadge: amountText,
         );
 
@@ -520,11 +576,13 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
           group,
           activity.payerId ?? activity.targetUserId,
         );
+        final detail = 'From $payer';
         return _ActivityPresentation(
           icon: Icons.check_circle_outline,
           accentColor: Colors.green.shade700,
           headline: '$actor confirmed a payment',
-          detail: 'From $payer',
+          detail: detail,
+          fullDetail: detail,
           amountBadge: amountText,
         );
 
@@ -533,11 +591,13 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
           group,
           activity.recipientId ?? activity.targetUserId,
         );
+        final detail = 'To $recipient';
         return _ActivityPresentation(
           icon: Icons.cancel_outlined,
           accentColor: Colors.grey.shade700,
           headline: '$actor cancelled a payment request',
-          detail: 'To $recipient',
+          detail: detail,
+          fullDetail: detail,
           amountBadge: amountText,
         );
 
@@ -546,7 +606,8 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
           icon: Icons.person_add_alt_1_outlined,
           accentColor: Colors.blue.shade700,
           headline: '$actor joined the group',
-          detail: 'Joined ${group.name}',
+          detail: '',
+          fullDetail: 'Joined ${group.name}',
           amountBadge: null,
         );
     }
@@ -559,6 +620,7 @@ class _ActivityPresentation {
     required this.accentColor,
     required this.headline,
     required this.detail,
+    required this.fullDetail,
     required this.amountBadge,
   });
 
@@ -566,5 +628,6 @@ class _ActivityPresentation {
   final Color accentColor;
   final String headline;
   final String detail;
+  final String fullDetail;
   final String? amountBadge;
 }
