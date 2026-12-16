@@ -34,14 +34,60 @@ String formatSignedBalance(
   return formatAmount(0, currency: currency);
 }
 
-bool _isUsableName(String? value, String uid) {
-  if (value == null) return false;
-  final trimmed = value.trim();
-  return trimmed.isNotEmpty && trimmed != uid;
+final RegExp _placeholderNamePattern = RegExp(
+  r'^(member(\s+\d+)?|group\s+member|creator|guest(_user)?)$',
+  caseSensitive: false,
+);
+
+/// Extracts a clean first name from [rawName], ignoring empty strings, raw UIDs,
+/// email addresses, and generic placeholders such as "Member 2" or "Creator".
+///
+/// For example, "Nimsara Navodya" -> "Nimsara".
+String? extractFirstName(String? rawName, {String? userId}) {
+  if (rawName == null) return null;
+  final trimmed = rawName.trim();
+  if (trimmed.isEmpty) return null;
+
+  final cleanUid = userId?.trim();
+  if (cleanUid != null && cleanUid.isNotEmpty && trimmed == cleanUid) {
+    return null;
+  }
+  if (trimmed.contains('@')) return null;
+  if (_placeholderNamePattern.hasMatch(trimmed)) return null;
+
+  final firstToken = trimmed.split(RegExp(r'\s+')).first.trim();
+  if (firstToken.isEmpty) return null;
+  if (cleanUid != null && cleanUid.isNotEmpty && firstToken == cleanUid) {
+    return null;
+  }
+  if (firstToken.contains('@')) return null;
+  if (_placeholderNamePattern.hasMatch(firstToken)) return null;
+
+  return firstToken.length > 80 ? firstToken.substring(0, 80) : firstToken;
 }
 
-/// Resolves a human-readable display name for [memberId] from trusted member
-/// data without ever exposing raw Firebase UIDs.
+/// Resolves the signed-in Firebase/Google user's first name from their profile
+/// (`displayName` or Google `providerData`), never falling back to email or UID.
+String? extractUserFirstName(User? user) {
+  if (user == null) return null;
+  final direct = extractFirstName(user.displayName, userId: user.uid);
+  if (direct != null) return direct;
+
+  try {
+    for (final info in user.providerData) {
+      final fromProvider = extractFirstName(info.displayName, userId: user.uid);
+      if (fromProvider != null) return fromProvider;
+    }
+  } catch (_) {
+    // Some test fakes do not implement providerData.
+  }
+
+  return null;
+}
+
+/// Resolves a human-readable first name for [memberId] from trusted group
+/// member data without ever exposing raw Firebase UIDs, email addresses, or
+/// ordinal placeholders like "Member 2".
 String formatMemberLabel({
   required String memberId,
   required Group group,
@@ -49,28 +95,22 @@ String formatMemberLabel({
 }) {
   final cleanId = memberId.trim();
   if (cleanId.isEmpty) {
-    return 'Group member';
+    return 'Member';
   }
 
   if (currentUser != null && cleanId == currentUser.uid) {
     return 'You';
   }
 
-  final storedName = group.memberNames[cleanId];
-  if (_isUsableName(storedName, cleanId)) {
-    return storedName!.trim();
+  final firstName = extractFirstName(
+    group.memberNames[cleanId],
+    userId: cleanId,
+  );
+  if (firstName != null) {
+    return firstName;
   }
 
-  if (cleanId == group.creatorId) {
-    return 'Creator';
-  }
-
-  final index = group.memberIds.indexOf(cleanId);
-  if (index != -1) {
-    return 'Member ${index + 1}';
-  }
-
-  return 'Group member';
+  return 'Member';
 }
 
 const List<String> _monthNames = [

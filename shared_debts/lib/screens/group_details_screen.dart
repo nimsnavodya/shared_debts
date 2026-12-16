@@ -37,6 +37,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
   late GroupService _groupService;
   late AuthService _authService;
   late ReminderService _reminderService;
+  String? _lastSyncedNameSignature;
 
   @override
   void initState() {
@@ -45,22 +46,31 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     _authService = widget.authService ?? AuthService();
     _reminderService = widget.reminderService ?? ReminderService();
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _syncCurrentUserProfileName();
-    });
+    _scheduleCurrentUserProfileNameSync(widget.group);
   }
 
-  Future<void> _syncCurrentUserProfileName() async {
+  void _scheduleCurrentUserProfileNameSync(Group group) {
     final user = _currentUser;
-    final name = user?.displayName?.trim();
-    if (user == null || name == null || name.isEmpty) return;
-    if (!widget.group.memberIds.contains(user.uid)) return;
-    if (widget.group.memberNames[user.uid] == name) return;
-    await _groupService.syncMemberProfileName(
-      groupId: widget.group.id,
-      userId: user.uid,
-      displayName: name,
-    );
+    if (user == null || user.uid.trim().isEmpty || user.uid == 'guest_user') {
+      return;
+    }
+    final firstName = extractUserFirstName(user);
+    if (firstName == null) return;
+    if (!group.memberIds.contains(user.uid)) return;
+    final stored = group.memberNames[user.uid];
+    if (stored == firstName) return;
+
+    final signature = '${group.id}|${user.uid}|$firstName|${stored ?? ''}';
+    if (_lastSyncedNameSignature == signature) return;
+    _lastSyncedNameSignature = signature;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _groupService.syncMemberProfileName(
+        groupId: group.id,
+        userId: user.uid,
+        displayName: firstName,
+      );
+    });
   }
 
   @override
@@ -337,6 +347,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       builder: (context, groupSnapshot) {
         final group = groupSnapshot.data ?? widget.group;
         _activeGroup = group;
+        _scheduleCurrentUserProfileNameSync(group);
         final groupCurrency = group.effectiveCurrency;
         _activeCurrency = groupCurrency;
         final isTrip = group.kind == GroupKind.trip;

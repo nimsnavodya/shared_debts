@@ -507,10 +507,15 @@ void main() {
       name: 'Weekend Trip',
       kind: GroupKind.trip,
       creatorId: 'guest_user',
+      creatorName: 'Ahas Gawwa',
     );
     // Add another member via invitation
     final token = await service.createInvitation(groupId: group.id, creatorId: 'guest_user');
-    await service.joinGroupWithToken(token, 'friend_456');
+    await service.joinGroupWithToken(
+      token,
+      'friend_456',
+      userName: 'Nimsara Navodya',
+    );
 
     // Add a debt
     await service.addDebt(
@@ -533,23 +538,23 @@ void main() {
     await tester.tap(find.text('Weekend Trip'));
     await tester.pumpAndSettle();
 
-    // Details screen is shown with default LKR currency
+    // Details screen is shown with default LKR currency and first names
     expect(find.text('Member Balances'), findsOneWidget);
-    expect(find.bySemanticsLabel('Creator needs to pay LKR 40'), findsOneWidget);
-    expect(find.bySemanticsLabel('Member 2 will receive LKR 40'), findsOneWidget);
+    expect(find.bySemanticsLabel('Ahas needs to pay LKR 40'), findsOneWidget);
+    expect(find.bySemanticsLabel('Nimsara will receive LKR 40'), findsOneWidget);
     expect(find.text('Debts'), findsOneWidget);
     expect(find.text('Gas'), findsOneWidget);
     expect(find.text('LKR 40'), findsWidgets);
     expect(find.text('Open'), findsOneWidget);
     expect(find.text('Add debt'), findsWidgets);
 
-    // Verify raw UID is NOT shown; formatted readable name is shown instead
+    // Verify raw UID and full last names are NOT shown; first names are shown instead
     expect(find.textContaining('guest_user'), findsNothing);
     expect(find.textContaining('friend_456'), findsNothing);
-    expect(find.textContaining('Creator'), findsWidgets);
-    expect(find.textContaining('Member 2'), findsWidgets);
+    expect(find.textContaining('Gawwa'), findsNothing);
+    expect(find.textContaining('Navodya'), findsNothing);
     expect(find.text('Suggested payments'), findsOneWidget);
-    expect(find.text('Creator needs to pay Member 2 — LKR 40'), findsOneWidget);
+    expect(find.text('Ahas needs to pay Nimsara — LKR 40'), findsOneWidget);
   });
 
   test('Suggested payments minimize transfers for chain debts', () {
@@ -801,7 +806,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Suggested payments'), findsOneWidget);
-    expect(find.text('You need to pay Member 2 — LKR 400'), findsOneWidget);
+    expect(find.text('You need to pay Member — LKR 400'), findsOneWidget);
     expect(find.text('I paid'), findsOneWidget);
 
     // Tap "I paid" and send partial payment of 150
@@ -818,7 +823,7 @@ void main() {
     expect(find.text('Cancel'), findsOneWidget);
     expect(find.text('Confirm'), findsNothing);
     expect(find.bySemanticsLabel('You need to pay LKR 400'), findsOneWidget);
-    expect(find.bySemanticsLabel('Member 2 will receive LKR 400'), findsOneWidget);
+    expect(find.bySemanticsLabel('Member will receive LKR 400'), findsOneWidget);
 
     // 2. Recipient ('user_b') views GroupDetailsScreen and confirms
     final recipientAuth = _TestAuthService(
@@ -1149,22 +1154,16 @@ void main() {
       name: 'Beach Trip',
       kind: GroupKind.trip,
       creatorId: 'A',
+      creatorName: 'Nimsara Navodya',
     );
     final t1 = await service.createInvitation(groupId: group.id, creatorId: 'A');
-    await service.joinGroupWithToken(t1, 'B');
+    await service.joinGroupWithToken(t1, 'B', userName: 'Kasun Perera');
     final t2 = await service.createInvitation(groupId: group.id, creatorId: 'A');
-    await service.joinGroupWithToken(t2, 'C');
+    await service.joinGroupWithToken(t2, 'C', userName: 'Tharindu Silva');
 
-    final tripGroup = Group(
-      id: group.id,
-      name: group.name,
-      kind: GroupKind.trip,
-      memberCount: 3,
-      creatorId: 'A',
-      memberIds: const ['A', 'B', 'C'],
-    );
+    final tripGroup = service.getInitialGroup(group.id)!;
     final auth = _TestAuthService(
-      testUser: _FakeUser(uid: 'A', displayName: 'Nimsara'),
+      testUser: _FakeUser(uid: 'A', displayName: 'Nimsara Navodya'),
     );
 
     await tester.pumpWidget(
@@ -1187,8 +1186,8 @@ void main() {
     await tester.enterText(find.byType(TextFormField).at(1), '100');
     await tester.pumpAndSettle();
 
-    // Uncheck Member 3 so only Nimsara (You) and Member 2 share 100
-    await tester.tap(find.widgetWithText(CheckboxListTile, 'Member 3'));
+    // Uncheck Tharindu so only You and Kasun share 100
+    await tester.tap(find.widgetWithText(CheckboxListTile, 'Tharindu'));
     await tester.pumpAndSettle();
     expect(find.text('Each person pays LKR 50'), findsOneWidget);
 
@@ -1204,10 +1203,10 @@ void main() {
 
     expect(find.text('Lunch'), findsOneWidget);
     expect(find.text('Paid by you · Split 2 ways'), findsOneWidget);
-    expect(find.text('You: LKR 50 · Member 2: LKR 50'), findsOneWidget);
+    expect(find.text('You: LKR 50 · Kasun: LKR 50'), findsOneWidget);
     expect(find.bySemanticsLabel('You will receive LKR 50'), findsOneWidget);
-    expect(find.bySemanticsLabel('Member 2 needs to pay LKR 50'), findsOneWidget);
-    expect(find.text('Member 2 needs to pay you — LKR 50'), findsOneWidget);
+    expect(find.bySemanticsLabel('Kasun needs to pay LKR 50'), findsOneWidget);
+    expect(find.text('Kasun needs to pay you — LKR 50'), findsOneWidget);
   });
 
   testWidgets(
@@ -1290,24 +1289,25 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Member balances: You need to pay EUR 330, Nimsara Navodya will receive EUR 390, Carol needs to pay EUR 60
+    // Member balances use first names only (You, Nimsara, Carol)
     expect(find.bySemanticsLabel('You need to pay EUR 330'), findsOneWidget);
     expect(
-      find.bySemanticsLabel('Nimsara Navodya will receive EUR 390'),
+      find.bySemanticsLabel('Nimsara will receive EUR 390'),
       findsOneWidget,
     );
     expect(find.bySemanticsLabel('Carol needs to pay EUR 60'), findsOneWidget);
 
-    // Signed-in user's real name must never appear beside You
-    expect(find.textContaining('Ahas Gawwa'), findsNothing);
+    // Signed-in user's real name and other members' surnames must never appear
+    expect(find.textContaining('Ahas'), findsNothing);
+    expect(find.textContaining('Navodya'), findsNothing);
 
     // Suggested payments
     expect(
-      find.text('You need to pay Nimsara Navodya — EUR 330'),
+      find.text('You need to pay Nimsara — EUR 330'),
       findsOneWidget,
     );
     expect(
-      find.text('Carol needs to pay Nimsara Navodya — EUR 60'),
+      find.text('Carol needs to pay Nimsara — EUR 60'),
       findsOneWidget,
     );
 
@@ -1318,22 +1318,22 @@ void main() {
     // Debt cards
     await tester.scrollUntilVisible(find.text('Coffee'), 200);
     expect(
-      find.text('You need to pay Nimsara Navodya', findRichText: true),
+      find.text('You need to pay Nimsara', findRichText: true),
       findsOneWidget,
     );
     expect(
-      find.text('Carol needs to pay Nimsara Navodya', findRichText: true),
+      find.text('Carol needs to pay Nimsara', findRichText: true),
       findsOneWidget,
     );
 
-    // Tap debt card -> detail sheet shows 'Who pays' and 'You need to pay Nimsara Navodya'
+    // Tap debt card -> detail sheet shows 'Who pays' and 'You need to pay Nimsara'
     await tester.tap(find.text('Train tickets'));
     await tester.pumpAndSettle();
     expect(find.text('Who pays'), findsOneWidget);
     expect(
       find.descendant(
         of: find.byType(BottomSheet),
-        matching: find.text('You need to pay Nimsara Navodya'),
+        matching: find.text('You need to pay Nimsara'),
       ),
       findsOneWidget,
     );
@@ -1355,7 +1355,7 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
 
-    // Switch signed-in user to Nimsara Navodya -> sees You will receive & needs to pay you
+    // Switch signed-in user to Nimsara Navodya -> sees You will receive & Ahas needs to pay you
     final nimsaraAuth = _TestAuthService(
       testUser: _FakeUser(uid: 'user_nimsara', displayName: 'Nimsara Navodya'),
     );
@@ -1373,13 +1373,14 @@ void main() {
 
     expect(find.bySemanticsLabel('You will receive EUR 390'), findsOneWidget);
     expect(
-      find.bySemanticsLabel('Ahas Gawwa needs to pay EUR 330'),
+      find.bySemanticsLabel('Ahas needs to pay EUR 330'),
       findsOneWidget,
     );
     expect(find.bySemanticsLabel('Carol needs to pay EUR 60'), findsOneWidget);
-    expect(find.textContaining('Nimsara Navodya'), findsNothing);
+    expect(find.textContaining('Nimsara'), findsNothing);
+    expect(find.textContaining('Gawwa'), findsNothing);
     expect(
-      find.text('Ahas Gawwa needs to pay you — EUR 330'),
+      find.text('Ahas needs to pay you — EUR 330'),
       findsOneWidget,
     );
     expect(
@@ -1388,11 +1389,11 @@ void main() {
     );
 
     await tester.scrollUntilVisible(find.text('Airport shuttle'), 200);
-    expect(find.text('Paid by Ahas Gawwa · Split 3 ways'), findsOneWidget);
+    expect(find.text('Paid by Ahas · Split 3 ways'), findsOneWidget);
 
     await tester.scrollUntilVisible(find.text('Coffee'), 200);
     expect(
-      find.text('Ahas Gawwa needs to pay you', findRichText: true),
+      find.text('Ahas needs to pay you', findRichText: true),
       findsOneWidget,
     );
     expect(
@@ -1726,6 +1727,111 @@ void main() {
       findsOneWidget,
     );
     expect(failingService.getInitialDebts(group.id), isEmpty);
+  });
+
+  testWidgets(
+      'Existing groups backfill only signed-in user first name on GroupsScreen sign-in without altering other members',
+      (tester) async {
+    final service = GroupService();
+    // Create an existing group where memberNames is missing / has old full name & placeholder
+    final group = await service.createGroup(
+      name: 'Legacy Trip',
+      kind: GroupKind.trip,
+      creatorId: 'uid_ahas',
+      creatorName: 'Ahas Gawwa',
+      currency: 'LKR',
+    );
+    final token = await service.createInvitation(
+      groupId: group.id,
+      creatorId: 'uid_ahas',
+    );
+    // Nimsara originally joined without a display name (no memberNames entry)
+    await service.joinGroupWithToken(token, 'uid_nimsara');
+    // Verify Ahas's stored name is already first name only ("Ahas")
+    expect(service.getInitialGroup(group.id)!.memberNames['uid_ahas'], 'Ahas');
+    expect(
+      service.getInitialGroup(group.id)!.memberNames.containsKey('uid_nimsara'),
+      isFalse,
+    );
+
+    // Add debt, expense, and payment while Nimsara has no saved name yet
+    await service.addDebt(
+      groupId: group.id,
+      debtorId: 'uid_nimsara',
+      creditorId: 'uid_ahas',
+      amount: 200,
+      creatorId: 'uid_ahas',
+    );
+
+    // 1. Before Nimsara signs in, Ahas sees clean "Member" fallback (NOT "Member 2")
+    final ahasAuth = _TestAuthService(
+      testUser: _FakeUser(uid: 'uid_ahas', displayName: 'Ahas Gawwa'),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupDetailsScreen(
+          group: service.getInitialGroup(group.id)!,
+          groupService: service,
+          authService: ahasAuth,
+          reminderService: ReminderService(
+            scheduler: _FakeNotificationScheduler(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Member 2'), findsNothing);
+    expect(find.bySemanticsLabel('Member needs to pay LKR 200'), findsOneWidget);
+    expect(find.text('Member needs to pay you — LKR 200'), findsOneWidget);
+
+    // 2. Nimsara signs in and lands on GroupsScreen -> ONLY Nimsara's own first name is synced
+    final nimsaraAuth = _TestAuthService(
+      testUser: _FakeUser(uid: 'uid_nimsara', displayName: 'Nimsara Navodya'),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        key: const ValueKey('nimsara_groups_screen'),
+        home: GroupsScreen(
+          authService: nimsaraAuth,
+          groupService: service,
+          reminderService: ReminderService(
+            scheduler: _FakeNotificationScheduler(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final updated = service.getInitialGroup(group.id)!;
+    expect(updated.memberNames['uid_nimsara'], 'Nimsara');
+    expect(updated.memberNames['uid_ahas'], 'Ahas');
+
+    // 3. Now Ahas opens GroupDetailsScreen again -> sees "Nimsara" everywhere!
+    await tester.pumpWidget(
+      MaterialApp(
+        key: const ValueKey('ahas_after_backfill'),
+        home: GroupDetailsScreen(
+          group: updated,
+          groupService: service,
+          authService: ahasAuth,
+          reminderService: ReminderService(
+            scheduler: _FakeNotificationScheduler(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.bySemanticsLabel('You will receive LKR 200'), findsOneWidget);
+    expect(find.bySemanticsLabel('Nimsara needs to pay LKR 200'), findsOneWidget);
+    expect(find.text('Nimsara needs to pay you — LKR 200'), findsOneWidget);
+    expect(
+      find.text('Nimsara needs to pay you', findRichText: true),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Navodya'), findsNothing);
+    expect(find.textContaining('Ahas'), findsNothing);
   });
 }
 

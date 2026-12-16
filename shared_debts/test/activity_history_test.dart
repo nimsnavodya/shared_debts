@@ -402,54 +402,72 @@ void main() {
   });
 
   group('Profile name formatting (no raw UIDs)', () {
-    test('uses available profile names and clear fallbacks without exposing raw UIDs', () {
+    test('uses first names and clean Member fallback without exposing raw UIDs, emails, or placeholders', () {
       const group = Group(
         id: 'g1',
         name: 'Friends',
         kind: GroupKind.shared,
-        memberCount: 3,
+        memberCount: 5,
         creatorId: 'firebase_uid_creator_12345',
         memberIds: [
           'firebase_uid_creator_12345',
           'firebase_uid_member2_67890',
           'firebase_uid_member3_abcde',
+          'firebase_uid_member4_email',
+          'firebase_uid_member5_placeholder',
         ],
         memberNames: {
-          'firebase_uid_member2_67890': 'Kasun',
+          'firebase_uid_member2_67890': 'Nimsara Navodya',
+          'firebase_uid_member4_email': 'kasun@example.com',
+          'firebase_uid_member5_placeholder': 'Member 2',
         },
       );
 
-      // Stored profile name from trusted memberNames
+      // Stored full profile name is shown as first name only
       expect(
         formatMemberLabel(
           memberId: 'firebase_uid_member2_67890',
           group: group,
         ),
-        'Kasun',
+        'Nimsara',
       );
 
-      // Fallback when no profile name exists for creator or indexed member
+      // Missing names, emails, and saved placeholders all fall back to 'Member'
       expect(
         formatMemberLabel(
           memberId: 'firebase_uid_creator_12345',
           group: group,
         ),
-        'Creator',
+        'Member',
       );
       expect(
         formatMemberLabel(
           memberId: 'firebase_uid_member3_abcde',
           group: group,
         ),
-        'Member 3',
+        'Member',
+      );
+      expect(
+        formatMemberLabel(
+          memberId: 'firebase_uid_member4_email',
+          group: group,
+        ),
+        'Member',
+      );
+      expect(
+        formatMemberLabel(
+          memberId: 'firebase_uid_member5_placeholder',
+          group: group,
+        ),
+        'Member',
       );
 
-      // Unknown / former member never shows raw UID or UID prefix
+      // Unknown / former member never shows raw UID or ordinal placeholder
       final unknownLabel = formatMemberLabel(
         memberId: 'xYz987654321secretUid',
         group: group,
       );
-      expect(unknownLabel, 'Group member');
+      expect(unknownLabel, 'Member');
       expect(unknownLabel.contains('xYz987'), isFalse);
     });
   });
@@ -644,7 +662,7 @@ void main() {
         find.textContaining('Showing history from existing records'),
         findsOneWidget,
       );
-      expect(find.text('Creator added a debt'), findsOneWidget);
+      expect(find.text('Member added a debt'), findsOneWidget);
       expect(find.text('Coffee'), findsOneWidget);
     });
   });

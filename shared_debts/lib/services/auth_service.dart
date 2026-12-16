@@ -76,7 +76,23 @@ class AuthService {
       );
 
       debugPrint('AuthService: Signing in with credential in FirebaseAuth...');
-      return await _auth.signInWithCredential(credential);
+      final userCredential = await _auth.signInWithCredential(credential);
+
+      final googleDisplayName = account.displayName?.trim();
+      final firebaseUser = userCredential.user;
+      if (firebaseUser != null &&
+          (firebaseUser.displayName == null ||
+              firebaseUser.displayName!.trim().isEmpty) &&
+          googleDisplayName != null &&
+          googleDisplayName.isNotEmpty) {
+        try {
+          await firebaseUser.updateDisplayName(googleDisplayName);
+        } catch (e) {
+          debugPrint('AuthService: Could not update Firebase displayName: $e');
+        }
+      }
+
+      return userCredential;
     } on GoogleSignInException catch (e) {
       debugPrint('AuthService: GoogleSignInException: [${e.code}] ${e.description}');
       if (e.code == GoogleSignInExceptionCode.canceled) {

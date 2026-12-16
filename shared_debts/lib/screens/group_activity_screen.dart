@@ -60,7 +60,7 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
 
   String _resolveName(Group group, String? memberId) {
     if (memberId == null || memberId.trim().isEmpty) {
-      return 'Group member';
+      return 'Member';
     }
     return formatMemberLabel(
       memberId: memberId,

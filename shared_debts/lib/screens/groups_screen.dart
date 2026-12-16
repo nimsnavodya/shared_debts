@@ -9,6 +9,7 @@ import '../services/group_service.dart';
 import '../services/reminder_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/currencies.dart';
+import '../utils/formatters.dart';
 import '../widgets/balances_summary_card.dart';
 import '../widgets/currency_dialogs.dart';
 import 'group_details_screen.dart';
@@ -36,6 +37,8 @@ class _GroupsScreenState extends State<GroupsScreen>
   late final ReminderService _reminderService;
   // Holds temporary token input when joining
   String tokenInput = '';
+  // Tracks already-scheduled name backfill signatures so we only write once
+  final Set<String> _syncedNameSignatures = {};
 
   @override
   void initState() {
@@ -64,6 +67,35 @@ class _GroupsScreenState extends State<GroupsScreen>
   }
 
   User? get _currentUser => _authService.currentUser;
+
+  void _scheduleMemberNameSync(List<Group> groups) {
+    final user = _currentUser;
+    if (user == null || user.uid.trim().isEmpty || user.uid == 'guest_user') {
+      return;
+    }
+    final firstName = extractUserFirstName(user);
+    if (firstName == null) return;
+
+    final groupsToSync = <Group>[];
+    for (final group in groups) {
+      if (!group.memberIds.contains(user.uid)) continue;
+      final stored = group.memberNames[user.uid];
+      if (stored == firstName) continue;
+      final signature = '${group.id}|${user.uid}|$firstName|${stored ?? ''}';
+      if (_syncedNameSignatures.add(signature)) {
+        groupsToSync.add(group);
+      }
+    }
+    if (groupsToSync.isEmpty) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _groupService.syncMemberProfileNameAcrossGroups(
+        groups: groupsToSync,
+        userId: user.uid,
+        displayName: firstName,
+      );
+    });
+  }
 
   Future<void> _refreshReminders({
     bool requestPermissionIfNeeded = false,
@@ -187,7 +219,7 @@ class _GroupsScreenState extends State<GroupsScreen>
         name: formResult.name,
         kind: formResult.kind,
         creatorId: effectiveUserId,
-        creatorName: _currentUser?.displayName,
+        creatorName: extractUserFirstName(_currentUser),
         currency: defaultCurrencyCode,
       );
     } catch (e) {
@@ -339,7 +371,7 @@ class _GroupsScreenState extends State<GroupsScreen>
       await _groupService.joinGroupWithToken(
         token,
         user.uid,
-        userName: user.displayName,
+        userName: extractUserFirstName(user),
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -374,6 +406,10 @@ class _GroupsScreenState extends State<GroupsScreen>
         final isWaiting =
             snapshot.connectionState == ConnectionState.waiting && !hasData;
         final hasError = snapshot.hasError;
+
+        if (groups.isNotEmpty) {
+          _scheduleMemberNameSync(groups);
+        }
 
         return Scaffold(
           backgroundColor: AppColors.background,

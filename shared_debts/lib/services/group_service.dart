@@ -12,6 +12,7 @@ import '../models/payment.dart';
 import '../models/reminder_settings.dart';
 import '../models/trip_expense.dart';
 import '../utils/currencies.dart';
+import '../utils/formatters.dart';
 
 class GroupService {
   GroupService({FirebaseFirestore? firestore}) : _customFirestore = firestore;
@@ -62,10 +63,7 @@ class GroupService {
   }
 
   String? _cleanProfileName(String? name, String userId) {
-    if (name == null) return null;
-    final trimmed = name.trim();
-    if (trimmed.isEmpty || trimmed == userId) return null;
-    return trimmed.length > 80 ? trimmed.substring(0, 80) : trimmed;
+    return extractFirstName(name, userId: userId);
   }
 
   Group? _findInMemoryGroup(String groupId) {
@@ -226,6 +224,29 @@ class GroupService {
       createdAt: existing.createdAt,
     );
     _getInMemoryController().add(List.unmodifiable(_inMemoryGroups));
+  }
+
+  /// Backfills or refreshes only the signed-in member's own first name across
+  /// every group they belong to when their stored name is missing, a
+  /// placeholder, or differs from their current Google first name.
+  Future<void> syncMemberProfileNameAcrossGroups({
+    required List<Group> groups,
+    required String userId,
+    required String? displayName,
+  }) async {
+    if (userId.trim().isEmpty || userId == 'guest_user') return;
+    final firstName = _cleanProfileName(displayName, userId);
+    if (firstName == null) return;
+
+    for (final group in groups) {
+      if (!group.memberIds.contains(userId)) continue;
+      if (group.memberNames[userId] == firstName) continue;
+      await syncMemberProfileName(
+        groupId: group.id,
+        userId: userId,
+        displayName: firstName,
+      );
+    }
   }
 
   // ---------------------------------------------------------------
