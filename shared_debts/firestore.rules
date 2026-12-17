@@ -7,7 +7,7 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    // Supported ISO 4217 currency codes (kept in sync with lib/utils/currencies.dart)
+    // Supported ISO 4217 currency codes (kept in sync with lib/core/utils/currencies.dart)
     function isSupportedCurrency(code) {
       return code is string
         && code in ['LKR', 'USD', 'EUR', 'GBP', 'INR', 'AUD', 'CAD', 'SGD', 'AED', 'JPY'];
@@ -325,44 +325,8 @@ service cloud.firestore {
                            request.resource.data.shares
                          );
 
-        function validOffsetDebtUpdate() {
-          let reqId = request.resource.data.get('lastOffsetRequestId', '');
-          return isSignedIn()
-            && resource.data.status == 'open'
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                 'offsetAmount', 'status', 'settledBy', 'lastOffsetRequestId', 'offsetAt'
-               ])
-            && reqId is string
-            && reqId.size() > 0
-            && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds
-            && validOffsetBatchTarget(reqId)
-            && request.resource.data.offsetAmount is number
-            && request.resource.data.offsetAmount > resource.data.get('offsetAmount', 0)
-            && request.resource.data.offsetAmount <= resource.data.amount + 0.005
-            && request.resource.data.status in ['open', 'settled_by_offset']
-            && (
-              request.resource.data.status != 'settled_by_offset'
-              || request.resource.data.get('settledBy', '') == 'debt_offset'
-            );
-        }
-
-        function validOffsetBatchTarget(reqId) {
-          let reqPath = /databases/$(database)/documents/debtOffsets/$(reqId);
-          return exists(reqPath)
-            && existsAfter(reqPath)
-            && get(reqPath).data.status == 'pending'
-            && getAfter(reqPath).data.status == 'applied'
-            && getAfter(reqPath).data.respondedBy == request.auth.uid
-            && request.auth.uid in getAfter(reqPath).data.participantIds
-            && (groupId + '/' + debtId) in get(reqPath).data.affectedDebtKeys
-            && getAfter(reqPath).data.participantIds.size() == 3
-            && getAfter(reqPath).data.approvals[getAfter(reqPath).data.participantIds[0]] == 'accepted'
-            && getAfter(reqPath).data.approvals[getAfter(reqPath).data.participantIds[1]] == 'accepted'
-            && getAfter(reqPath).data.approvals[getAfter(reqPath).data.participantIds[2]] == 'accepted';
-        }
-
-        // Prevent arbitrary edits; allow only atomic debt offset application; allow deletion only by group creator
-        allow update: if validOffsetDebtUpdate();
+        // Trip expenses cannot be edited after creation; only the group creator may delete them.
+        allow update: if false;
         allow delete: if isGroupCreator();
       }
 

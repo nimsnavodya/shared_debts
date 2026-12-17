@@ -1,17 +1,24 @@
-# shared_debts
+# Sharevel (Shared Debts)
 
-A new Flutter project.
+A Flutter & Firebase app for tracking shared group debts, splitting trip expenses fairly, confirming payments, reviewing activity history, and offsetting circular debts across groups.
 
-## Getting Started
+## Documentation
 
-This project is a starting point for a Flutter application.
+- [Project Guide](docs/PROJECT_GUIDE.md) — Features, user flows, design rules, and development setup.
+- [File Structure](docs/FILE_STRUCTURE.md) — Feature-based `lib/` architecture and `test/` layout.
+- [Firestore Data & Security Guide](docs/FIRESTORE_DATA_GUIDE.md) — Collections, subcollections, ID relationships, atomic batches, indexes, and manual rule publishing steps.
 
-A few resources to get you started if this is your first Flutter project:
+## Quick Commands
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+```bash
+flutter pub get
+flutter analyze
+flutter test
+flutter build apk --debug
+```
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+To run the local Firestore security rules suite (requires Firebase CLI & Node.js):
+
+```bash
+firebase emulators:exec --only firestore --project shared-debts-rules-test "node test/security_rules/firestore_rules_test.mjs"
+```
