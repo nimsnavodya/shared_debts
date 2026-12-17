@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -38,6 +39,132 @@ class CurrencyBalanceSummary {
       (maxAmount > 0.005 && owedToYou > 0.005)
           ? (owedToYou / maxAmount).clamp(0.0, 1.0)
           : 0.0;
+
+  double get totalAmount => youOwe + owedToYou;
+
+  double get paySliceFraction =>
+      (totalAmount > 0.005 && youOwe > 0.005)
+          ? (youOwe / totalAmount).clamp(0.0, 1.0)
+          : 0.0;
+
+  double get receiveSliceFraction =>
+      (totalAmount > 0.005 && owedToYou > 0.005)
+          ? (owedToYou / totalAmount).clamp(0.0, 1.0)
+          : 0.0;
+}
+
+/// Filters [summaries] to currencies with non-zero balance data and places
+/// [preferredCurrency] first when it has balance data.
+List<CurrencyBalanceSummary> orderBalanceSummariesForDisplay(
+  List<CurrencyBalanceSummary> summaries, {
+  required String preferredCurrency,
+}) {
+  final active = summaries.where((s) => s.hasOpenBalance).toList();
+  if (active.length <= 1) return active;
+
+  final normalizedPreferred =
+      normalizeCurrencyCode(preferredCurrency) ?? defaultCurrency;
+  final preferredIndex =
+      active.indexWhere((s) => s.currency == normalizedPreferred);
+  if (preferredIndex <= 0) return active;
+
+  final preferred = active.removeAt(preferredIndex);
+  return [preferred, ...active];
+}
+
+/// Draws a two-part pie chart comparing "You need to pay" and
+/// "You will receive" for a single currency without converting currencies.
+class BalancePieChartPainter extends CustomPainter {
+  const BalancePieChartPainter({
+    required this.payFraction,
+    required this.receiveFraction,
+    this.payColor = AppColors.negative,
+    this.receiveColor = AppColors.positive,
+    this.dividerColor = AppColors.surface,
+  });
+
+  final double payFraction;
+  final double receiveFraction;
+  final Color payColor;
+  final Color receiveColor;
+  final Color dividerColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final diameter = math.min(size.width, size.height);
+    if (diameter <= 0) return;
+
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = diameter / 2;
+    final rect = Rect.fromCircle(center: center, radius: radius);
+
+    final hasPay = payFraction > 0.0001;
+    final hasReceive = receiveFraction > 0.0001;
+
+    if (!hasPay && !hasReceive) return;
+
+    if (hasPay && !hasReceive) {
+      canvas.drawCircle(center, radius, Paint()..color = payColor);
+      return;
+    }
+
+    if (!hasPay && hasReceive) {
+      canvas.drawCircle(center, radius, Paint()..color = receiveColor);
+      return;
+    }
+
+    const startAngle = -math.pi / 2;
+    final paySweep = 2 * math.pi * payFraction.clamp(0.0, 1.0);
+    final receiveSweep = 2 * math.pi - paySweep;
+    final splitAngle = startAngle + paySweep;
+
+    canvas.drawArc(
+      rect,
+      startAngle,
+      paySweep,
+      true,
+      Paint()..color = payColor,
+    );
+    canvas.drawArc(
+      rect,
+      splitAngle,
+      receiveSweep,
+      true,
+      Paint()..color = receiveColor,
+    );
+
+    final dividerPaint = Paint()
+      ..color = dividerColor
+      ..strokeWidth = 2.0
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.butt;
+
+    canvas.drawLine(
+      center,
+      Offset(
+        center.dx + radius * math.cos(startAngle),
+        center.dy + radius * math.sin(startAngle),
+      ),
+      dividerPaint,
+    );
+    canvas.drawLine(
+      center,
+      Offset(
+        center.dx + radius * math.cos(splitAngle),
+        center.dy + radius * math.sin(splitAngle),
+      ),
+      dividerPaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant BalancePieChartPainter oldDelegate) {
+    return oldDelegate.payFraction != payFraction ||
+        oldDelegate.receiveFraction != receiveFraction ||
+        oldDelegate.payColor != payColor ||
+        oldDelegate.receiveColor != receiveColor ||
+        oldDelegate.dividerColor != dividerColor;
+  }
 }
 
 /// Calculates per-currency totals for [userId] across [groups] by reusing
@@ -145,9 +272,16 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
   final Map<String, StreamSubscription<List<Payment>>> _paymentSubs = {};
   final Map<String, StreamSubscription<List<TripExpense>>> _expenseSubs = {};
 
+  StreamSubscription<String>? _defaultCurrencySub;
+  String _defaultCurrency = defaultCurrency;
+  late final PageController _pageController;
+  int _currentPage = 0;
+
   @override
   void initState() {
     super.initState();
+    _pageController = PageController();
+    _subscribeDefaultCurrency();
     _syncSubscriptions();
   }
 
@@ -156,6 +290,13 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.groupService != widget.groupService ||
         oldWidget.userId != widget.userId) {
+      _defaultCurrencySub?.cancel();
+      _defaultCurrencySub = null;
+      _currentPage = 0;
+      if (_pageController.hasClients) {
+        _pageController.jumpToPage(0);
+      }
+      _subscribeDefaultCurrency();
       _clearAllSubscriptions();
     }
     _syncSubscriptions();
@@ -163,8 +304,33 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
 
   @override
   void dispose() {
+    _defaultCurrencySub?.cancel();
+    _pageController.dispose();
     _clearAllSubscriptions();
     super.dispose();
+  }
+
+  void _subscribeDefaultCurrency() {
+    _defaultCurrency = widget.groupService.getInitialDefaultCurrency(
+      widget.userId,
+    );
+    _defaultCurrencySub =
+        widget.groupService.streamDefaultCurrency(widget.userId).listen(
+      (currency) {
+        if (!mounted) return;
+        final normalized =
+            normalizeCurrencyCode(currency) ?? defaultCurrency;
+        if (normalized == _defaultCurrency) return;
+        setState(() {
+          _defaultCurrency = normalized;
+          _currentPage = 0;
+        });
+        if (_pageController.hasClients) {
+          _pageController.jumpToPage(0);
+        }
+      },
+      onError: (_) {},
+    );
   }
 
   void _clearAllSubscriptions() {
@@ -310,7 +476,31 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
       paymentsByGroup: _paymentsByGroup,
       expensesByGroup: _expensesByGroup,
     );
-    final hasAnyOpenBalance = summaries.any((s) => s.hasOpenBalance);
+    final charts = orderBalanceSummariesForDisplay(
+      summaries,
+      preferredCurrency: _defaultCurrency,
+    );
+    final activeIndex =
+        charts.isEmpty ? 0 : _currentPage.clamp(0, charts.length - 1);
+
+    if (charts.isNotEmpty &&
+        (activeIndex != _currentPage ||
+            (_pageController.hasClients &&
+                (_pageController.page?.round() ?? 0) >= charts.length))) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (activeIndex != _currentPage) {
+          setState(() => _currentPage = activeIndex);
+        }
+        if (_pageController.hasClients &&
+            (_pageController.page?.round() ?? 0) != activeIndex) {
+          _pageController.jumpToPage(activeIndex);
+        }
+      });
+    }
+
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0);
+    final pageHeight = 144.0 * textScale;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -328,7 +518,7 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
         Container(
           width: double.infinity,
           decoration: AppColors.cardDecoration(radius: 18),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
           child: () {
             if (_isLoadingInitial) {
               return const Padding(
@@ -356,9 +546,9 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
               );
             }
 
-            if (!hasAnyOpenBalance) {
+            if (charts.isEmpty) {
               return const Text(
-                'No open balances yet.',
+                'No balances yet.',
                 style: TextStyle(
                   fontSize: 13.5,
                   color: AppColors.muted,
@@ -367,15 +557,70 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
             }
 
             return Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                for (int i = 0; i < summaries.length; i++) ...[
-                  if (i > 0)
-                    const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 10),
-                      child: Divider(height: 1, color: AppColors.divider),
+                SizedBox(
+                  height: pageHeight,
+                  child: PageView.builder(
+                    controller: _pageController,
+                    itemCount: charts.length,
+                    onPageChanged: (index) {
+                      if (_currentPage != index) {
+                        setState(() => _currentPage = index);
+                      }
+                    },
+                    itemBuilder: (context, index) => _CurrencyPieChartPage(
+                      summary: charts[index],
+                      pageIndex: index,
+                      totalPages: charts.length,
                     ),
-                  _CurrencyBalanceRow(summary: summaries[i]),
+                  ),
+                ),
+                if (charts.length > 1) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      for (int i = 0; i < charts.length; i++)
+                        Semantics(
+                          button: true,
+                          selected: i == activeIndex,
+                          label:
+                              'Show ${charts[i].currency} balance chart, ${i + 1} of ${charts.length}',
+                          excludeSemantics: true,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {
+                              if (_pageController.hasClients) {
+                                _pageController.animateToPage(
+                                  i,
+                                  duration: const Duration(milliseconds: 220),
+                                  curve: Curves.easeOutCubic,
+                                );
+                              }
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 4,
+                              ),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 200),
+                                curve: Curves.easeOutCubic,
+                                width: i == activeIndex ? 18 : 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: i == activeIndex
+                                      ? AppColors.ink
+                                      : AppColors.border,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ],
               ],
             );
@@ -386,82 +631,145 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
   }
 }
 
-class _CurrencyBalanceRow extends StatelessWidget {
-  const _CurrencyBalanceRow({required this.summary});
+class _CurrencyPieChartPage extends StatelessWidget {
+  const _CurrencyPieChartPage({
+    required this.summary,
+    required this.pageIndex,
+    required this.totalPages,
+  });
 
   final CurrencyBalanceSummary summary;
+  final int pageIndex;
+  final int totalPages;
 
   @override
   Widget build(BuildContext context) {
-    final youOweAmount = formatAmount(summary.youOwe, currency: summary.currency);
-    final owedAmount =
+    final youPayAmount = formatAmount(summary.youOwe, currency: summary.currency);
+    final receiveAmount =
         formatAmount(summary.owedToYou, currency: summary.currency);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          decoration: BoxDecoration(
-            color: AppColors.subtleSurface,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Text(
-            summary.currency,
-            style: const TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: AppColors.ink,
-              letterSpacing: 0.2,
+        Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+              decoration: BoxDecoration(
+                color: AppColors.subtleSurface,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                summary.currency,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.ink,
+                  letterSpacing: 0.2,
+                ),
+              ),
             ),
-          ),
+            const Spacer(),
+            if (totalPages > 1)
+              Text(
+                '${pageIndex + 1} of $totalPages',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.muted,
+                ),
+              ),
+          ],
         ),
-        const SizedBox(height: 8),
-        _BalanceMetricLine(
-          label: 'You need to pay',
-          amountText: youOweAmount,
-          amountColor:
-              summary.youOwe > 0.005 ? AppColors.negative : AppColors.muted,
-          barFraction: summary.oweBarFraction,
-          barColor: AppColors.ink,
-        ),
-        const SizedBox(height: 7),
-        _BalanceMetricLine(
-          label: 'You will receive',
-          amountText: owedAmount,
-          amountColor:
-              summary.owedToYou > 0.005 ? AppColors.positive : AppColors.muted,
-          barFraction: summary.owedBarFraction,
-          barColor: const Color(0xFF71717A),
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Semantics(
+              container: true,
+              image: true,
+              excludeSemantics: true,
+              label:
+                  '${summary.currency} balance chart: You need to pay $youPayAmount, You will receive $receiveAmount',
+              child: SizedBox(
+                width: 88,
+                height: 88,
+                child: CustomPaint(
+                  painter: BalancePieChartPainter(
+                    payFraction: summary.paySliceFraction,
+                    receiveFraction: summary.receiveSliceFraction,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _PieLegendItem(
+                    label: 'You need to pay',
+                    amountText: youPayAmount,
+                    dotColor: summary.youOwe > 0.005
+                        ? AppColors.negative
+                        : AppColors.border,
+                    amountColor: summary.youOwe > 0.005
+                        ? AppColors.negative
+                        : AppColors.muted,
+                  ),
+                  const SizedBox(height: 10),
+                  _PieLegendItem(
+                    label: 'You will receive',
+                    amountText: receiveAmount,
+                    dotColor: summary.owedToYou > 0.005
+                        ? AppColors.positive
+                        : AppColors.border,
+                    amountColor: summary.owedToYou > 0.005
+                        ? AppColors.positive
+                        : AppColors.muted,
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ],
     );
   }
 }
 
-class _BalanceMetricLine extends StatelessWidget {
-  const _BalanceMetricLine({
+class _PieLegendItem extends StatelessWidget {
+  const _PieLegendItem({
     required this.label,
     required this.amountText,
+    required this.dotColor,
     required this.amountColor,
-    required this.barFraction,
-    required this.barColor,
   });
 
   final String label;
   final String amountText;
+  final Color dotColor;
   final Color amountColor;
-  final double barFraction;
-  final Color barColor;
 
   @override
   Widget build(BuildContext context) {
     return MergeSemantics(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
           Row(
             children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: dotColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   label,
@@ -470,41 +778,26 @@ class _BalanceMetricLine extends StatelessWidget {
                     color: AppColors.muted,
                     fontWeight: FontWeight.w500,
                   ),
-                  maxLines: 2,
+                  maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                amountText,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: amountColor,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 4),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: Container(
-              width: double.infinity,
-              height: 6,
-              color: AppColors.subtleSurface,
+          const SizedBox(height: 2),
+          Padding(
+            padding: const EdgeInsets.only(left: 14),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
               alignment: Alignment.centerLeft,
-              child: barFraction > 0
-                  ? FractionallySizedBox(
-                      widthFactor: barFraction,
-                      child: Container(
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: barColor,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                    )
-                  : null,
+              child: Text(
+                amountText,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                  color: amountColor,
+                ),
+              ),
             ),
           ),
         ],

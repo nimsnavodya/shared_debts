@@ -139,13 +139,17 @@ void main() {
         expect(lkr.owedToYou, 5000.0);
         expect(lkr.oweBarFraction, 1.0);
         expect(lkr.owedBarFraction, closeTo(5000 / 14300, 0.0001));
+        expect(lkr.paySliceFraction, closeTo(14300 / 19300, 0.0001));
+        expect(lkr.receiveSliceFraction, closeTo(5000 / 19300, 0.0001));
 
         final eur = summaries.firstWhere((s) => s.currency == 'EUR');
         expect(eur.youOwe, 350.0);
         expect(eur.owedToYou, 0.0);
-        // Independent scale for EUR: 350 fills 100% of EUR row, 0 has 0.0 bar
+        // Independent scale for EUR: 350 fills 100% of EUR row, 0 has 0.0 bar/slice
         expect(eur.oweBarFraction, 1.0);
         expect(eur.owedBarFraction, 0.0);
+        expect(eur.paySliceFraction, 1.0);
+        expect(eur.receiveSliceFraction, 0.0);
       },
     );
 
@@ -159,11 +163,47 @@ void main() {
       );
       expect(summaries, isEmpty);
     });
+
+    test(
+      'orderBalanceSummariesForDisplay filters zero currencies and puts default currency first when active',
+      () {
+        const summaries = [
+          CurrencyBalanceSummary(currency: 'LKR', youOwe: 100, owedToYou: 50),
+          CurrencyBalanceSummary(currency: 'USD', youOwe: 0, owedToYou: 0),
+          CurrencyBalanceSummary(currency: 'EUR', youOwe: 20, owedToYou: 0),
+          CurrencyBalanceSummary(currency: 'AUD', youOwe: 0, owedToYou: 80),
+        ];
+
+        // Default currency EUR has balance data -> EUR first, USD excluded
+        final eurFirst = orderBalanceSummariesForDisplay(
+          summaries,
+          preferredCurrency: 'EUR',
+        );
+        expect(eurFirst.map((s) => s.currency).toList(), ['EUR', 'LKR', 'AUD']);
+
+        // Default currency USD has only zero balances -> falls back to first active (LKR)
+        final fallback = orderBalanceSummariesForDisplay(
+          summaries,
+          preferredCurrency: 'USD',
+        );
+        expect(fallback.map((s) => s.currency).toList(), ['LKR', 'EUR', 'AUD']);
+
+        // All zero balances -> empty list
+        final none = orderBalanceSummariesForDisplay(
+          const [
+            CurrencyBalanceSummary(currency: 'LKR', youOwe: 0, owedToYou: 0),
+            CurrencyBalanceSummary(currency: 'EUR', youOwe: 0, owedToYou: 0),
+          ],
+          preferredCurrency: 'LKR',
+        );
+        expect(none, isEmpty);
+      },
+    );
   });
 
   group('GroupsScreen Your balances UI', () {
     testWidgets(
-      'shows "No open balances yet." when user has no groups or all balances are settled',
+      'shows "No balances yet." when user has no groups or all balances are settled',
       (tester) async {
         final service = GroupService();
         final auth = _TestAuthService(
@@ -185,9 +225,9 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Your balances'), findsOneWidget);
-        expect(find.text('No open balances yet.'), findsOneWidget);
+        expect(find.text('No balances yet.'), findsOneWidget);
 
-        // 2. Group exists with no debts -> still "No open balances yet." above "Your groups"
+        // 2. Group exists with no debts -> still "No balances yet." above "Your groups"
         await service.createGroup(
           name: 'Empty Group',
           kind: GroupKind.shared,
@@ -197,14 +237,14 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Your balances'), findsOneWidget);
-        expect(find.text('No open balances yet.'), findsOneWidget);
+        expect(find.text('No balances yet.'), findsOneWidget);
         expect(find.text('Your groups'), findsOneWidget);
         expect(find.text('Empty Group'), findsOneWidget);
       },
     );
 
     testWidgets(
-      'displays per-currency totals above Your groups, updates live, and fits narrow phones without overflow',
+      'displays swipeable per-currency pie charts ordered by default currency, hides zero-only currencies, updates live, and fits narrow phones',
       (tester) async {
         // Test on a narrow 320px phone viewport
         tester.view.physicalSize = const Size(320, 720);
@@ -295,16 +335,72 @@ void main() {
         final groupsTop = tester.getTopLeft(find.text('Your groups')).dy;
         expect(balancesTop, lessThan(groupsTop));
 
-        // Both currencies shown with separate You need to pay / You will receive totals
-        expect(find.text('You need to pay'), findsNWidgets(2));
-        expect(find.text('You will receive'), findsNWidgets(2));
+        final summarySection = find.byType(BalancesSummarySection);
+        BalancePieChartPainter findActivePiePainter() {
+          final paints = tester.widgetList<CustomPaint>(
+            find.descendant(
+              of: summarySection,
+              matching: find.byWidgetPredicate(
+                (w) => w is CustomPaint && w.painter is BalancePieChartPainter,
+              ),
+            ),
+          );
+          return paints.single.painter! as BalancePieChartPainter;
+        }
+
+        // Only ONE currency chart is shown initially (saved default LKR first)
+        expect(
+          find.descendant(of: summarySection, matching: find.text('LKR')),
+          findsOneWidget,
+        );
+        expect(find.text('1 of 2'), findsOneWidget);
+        expect(find.text('You need to pay'), findsOneWidget);
+        expect(find.text('You will receive'), findsOneWidget);
         expect(find.text('LKR 14000'), findsOneWidget);
         expect(find.text('LKR 5000'), findsOneWidget);
+        expect(find.text('EUR 350'), findsNothing);
+        expect(
+          find.bySemanticsLabel(
+            'LKR balance chart: You need to pay LKR 14000, You will receive LKR 5000',
+          ),
+          findsOneWidget,
+        );
+
+        final lkrPainter = findActivePiePainter();
+        expect(lkrPainter.payFraction, closeTo(14000 / 19000, 0.0001));
+        expect(lkrPainter.receiveFraction, closeTo(5000 / 19000, 0.0001));
+
+        // Swipe horizontally to see EUR chart (zero receive takes NO pie slice)
+        await tester.drag(find.byType(PageView), const Offset(-250, 0));
+        await tester.pumpAndSettle();
+
+        expect(find.text('2 of 2'), findsOneWidget);
         expect(find.text('EUR 350'), findsOneWidget);
         expect(find.text('EUR 0'), findsOneWidget);
+        expect(find.text('LKR 14000'), findsNothing);
+        expect(
+          find.bySemanticsLabel(
+            'EUR balance chart: You need to pay EUR 350, You will receive EUR 0',
+          ),
+          findsOneWidget,
+        );
+        final eurPainter = findActivePiePainter();
+        expect(eurPainter.payFraction, 1.0);
+        expect(eurPainter.receiveFraction, 0.0);
 
-        // Exactly 3 filled bars (LKR owe, LKR owed, EUR owe) — EUR 0 has NO filled bar!
-        expect(find.byType(FractionallySizedBox), findsNWidgets(3));
+        // Changing saved default currency to EUR makes EUR the first chart
+        await service.setDefaultCurrency(userId: 'alice', currency: 'EUR');
+        await tester.pumpAndSettle();
+        expect(find.text('1 of 2'), findsOneWidget);
+        expect(find.text('EUR 350'), findsOneWidget);
+        expect(find.text('LKR 14000'), findsNothing);
+
+        // Changing saved default currency to AUD (no balance data) falls back to LKR first
+        await service.setDefaultCurrency(userId: 'alice', currency: 'AUD');
+        await tester.pumpAndSettle();
+        expect(find.text('1 of 2'), findsOneWidget);
+        expect(find.text('LKR 14000'), findsOneWidget);
+        expect(find.text('EUR 350'), findsNothing);
 
         // Live update when group currency changes (EUR -> USD)
         await service.setGroupCurrency(
@@ -313,12 +409,16 @@ void main() {
           currency: 'USD',
         );
         await tester.pumpAndSettle();
+        await tester.drag(find.byType(PageView), const Offset(-250, 0));
+        await tester.pumpAndSettle();
 
+        expect(find.text('2 of 2'), findsOneWidget);
         expect(find.text('USD 350'), findsOneWidget);
         expect(find.text('USD 0'), findsOneWidget);
         expect(find.text('EUR 350'), findsNothing);
 
         // Live update when payment is confirmed for USD group -> USD becomes 0
+        // and its chart is removed (leaving only LKR with no page indicator)
         final pay = await service.requestPayment(
           groupId: g3.id,
           payerId: 'alice',
@@ -333,8 +433,10 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('USD 350'), findsNothing);
-        expect(find.text('USD 0'), findsNWidgets(2));
-        expect(find.byType(FractionallySizedBox), findsNWidgets(2));
+        expect(find.text('USD 0'), findsNothing);
+        expect(find.text('LKR 14000'), findsOneWidget);
+        expect(find.text('1 of 2'), findsNothing);
+        expect(find.text('2 of 2'), findsNothing);
       },
     );
   });
