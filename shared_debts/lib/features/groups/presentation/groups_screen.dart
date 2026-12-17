@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -42,10 +44,28 @@ class _GroupsScreenState extends State<GroupsScreen>
   // Tracks already-scheduled name backfill signatures so we only write once
   final Set<String> _syncedNameSignatures = {};
   AppBottomNavTab _activeTab = AppBottomNavTab.groups;
+  bool _hasVisitedPersonalDebts = false;
+
+  Stream<List<Group>>? _groupsStream;
+  String? _groupsStreamUserId;
+  int _groupsRetryCounter = 0;
+  int _groupsStreamRetryCounter = -1;
+
+  StreamSubscription<String>? _defaultCurrencySub;
+  late final ValueNotifier<String> _defaultCurrencyNotifier;
+  String? _currencyStreamUserId;
+  bool _currencySyncScheduled = false;
 
   void _selectRootTab(AppBottomNavTab tab) {
     if (tab != AppBottomNavTab.groups &&
         tab != AppBottomNavTab.personalDebts) {
+      return;
+    }
+    if (tab == AppBottomNavTab.personalDebts && !_hasVisitedPersonalDebts) {
+      setState(() {
+        _hasVisitedPersonalDebts = true;
+        _activeTab = tab;
+      });
       return;
     }
     if (_activeTab != tab) {
@@ -61,13 +81,70 @@ class _GroupsScreenState extends State<GroupsScreen>
     _groupService = widget.groupService ?? GroupService();
     _reminderService = widget.reminderService ?? ReminderService();
 
+    final effectiveUserId = _currentUser?.uid ?? 'guest_user';
+    _defaultCurrencyNotifier = ValueNotifier<String>(
+      normalizeCurrencyCode(_groupService.getInitialDefaultCurrency(effectiveUserId)) ??
+          defaultCurrency,
+    );
+    _syncDefaultCurrencyStream(effectiveUserId);
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _refreshReminders(requestPermissionIfNeeded: true);
     });
   }
 
+  void _syncDefaultCurrencyStream(
+    String effectiveUserId, {
+    bool seedInitial = true,
+  }) {
+    if (_defaultCurrencySub != null &&
+        _currencyStreamUserId == effectiveUserId) {
+      return;
+    }
+    _defaultCurrencySub?.cancel();
+    _currencyStreamUserId = effectiveUserId;
+    if (seedInitial) {
+      _defaultCurrencyNotifier.value = normalizeCurrencyCode(
+            _groupService.getInitialDefaultCurrency(effectiveUserId),
+          ) ??
+          defaultCurrency;
+    }
+    _defaultCurrencySub = _groupService
+        .streamDefaultCurrency(effectiveUserId)
+        .listen(
+      (currency) {
+        if (!mounted) return;
+        final normalized = normalizeCurrencyCode(currency) ?? defaultCurrency;
+        if (_defaultCurrencyNotifier.value != normalized) {
+          _defaultCurrencyNotifier.value = normalized;
+        }
+      },
+      onError: (_) {},
+    );
+  }
+
+  Stream<List<Group>> _getGroupsStream(String effectiveUserId) {
+    if (_groupsStream == null ||
+        _groupsStreamUserId != effectiveUserId ||
+        _groupsStreamRetryCounter != _groupsRetryCounter) {
+      _groupsStreamUserId = effectiveUserId;
+      _groupsStreamRetryCounter = _groupsRetryCounter;
+      _groupsStream = _groupService.streamGroups(effectiveUserId);
+    }
+    return _groupsStream!;
+  }
+
+  void _retryGroups() {
+    setState(() {
+      _groupsRetryCounter++;
+      _groupsStream = null;
+    });
+  }
+
   @override
   void dispose() {
+    _defaultCurrencySub?.cancel();
+    _defaultCurrencyNotifier.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -310,11 +387,9 @@ class _GroupsScreenState extends State<GroupsScreen>
           onPressed: _createGroup,
           icon: const Icon(Icons.add),
         ),
-        StreamBuilder<String>(
-          initialData: _groupService.getInitialDefaultCurrency(user?.uid),
-          stream: _groupService.streamDefaultCurrency(user?.uid),
-          builder: (context, currencySnap) {
-            final userDefaultCurrency = currencySnap.data ?? defaultCurrency;
+        ValueListenableBuilder<String>(
+          valueListenable: _defaultCurrencyNotifier,
+          builder: (context, userDefaultCurrency, _) {
             return _UserAccountButton(
               authService: _authService,
               defaultCurrency: userDefaultCurrency,
@@ -336,12 +411,22 @@ class _GroupsScreenState extends State<GroupsScreen>
   Widget build(BuildContext context) {
     final user = _currentUser;
     final effectiveUserId = user?.uid ?? 'guest_user';
+    if (_currencyStreamUserId != effectiveUserId && !_currencySyncScheduled) {
+      _currencySyncScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _currencySyncScheduled = false;
+        if (mounted) {
+          _syncDefaultCurrencyStream(effectiveUserId);
+        }
+      });
+    }
     final isGroupsTab = _activeTab == AppBottomNavTab.groups;
     final isKeyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
 
     return StreamBuilder<List<Group>>(
+      key: ValueKey(_groupsRetryCounter),
       initialData: _groupService.getInitialGroups(effectiveUserId),
-      stream: _groupService.streamGroups(effectiveUserId),
+      stream: _getGroupsStream(effectiveUserId),
       builder: (context, snapshot) {
         final groups = snapshot.data ?? const [];
         final hasData = snapshot.hasData;
@@ -351,6 +436,254 @@ class _GroupsScreenState extends State<GroupsScreen>
 
         if (groups.isNotEmpty) {
           _scheduleMemberNameSync(groups);
+        }
+
+        final Widget groupsBody;
+        if (isWaiting) {
+          groupsBody = const Center(
+            child: CircularProgressIndicator(color: AppColors.ink),
+          );
+        } else if (hasError) {
+          groupsBody = Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Container(
+                padding: const EdgeInsets.all(24),
+                decoration: AppColors.cardDecoration(radius: 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.error_outline,
+                      size: 44,
+                      color: AppColors.negative,
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Failed to load groups',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '${snapshot.error}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        color: AppColors.muted,
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    FilledButton(
+                      onPressed: _retryGroups,
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        } else if (groups.isEmpty) {
+          groupsBody = SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              12,
+              16,
+              AppBottomNavBar.bottomScrollPadding(context),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ValueListenableBuilder<String>(
+                  valueListenable: _defaultCurrencyNotifier,
+                  builder: (context, userDefaultCurrency, _) {
+                    return BalancesSummarySection(
+                      userId: effectiveUserId,
+                      groups: const [],
+                      groupService: _groupService,
+                      preferredCurrency: userDefaultCurrency,
+                    );
+                  },
+                ),
+                const SizedBox(height: 18),
+                _EmptyGroups(
+                  userName: user?.displayName,
+                  onCreateGroup: _createGroup,
+                ),
+              ],
+            ),
+          );
+        } else {
+          groupsBody = CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ValueListenableBuilder<String>(
+                        valueListenable: _defaultCurrencyNotifier,
+                        builder: (context, userDefaultCurrency, _) {
+                          return BalancesSummarySection(
+                            userId: effectiveUserId,
+                            groups: groups,
+                            groupService: _groupService,
+                            preferredCurrency: userDefaultCurrency,
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 18),
+                      const Text(
+                        'Your groups',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.ink,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  0,
+                  16,
+                  AppBottomNavBar.bottomScrollPadding(context, hasFab: true),
+                ),
+                sliver: SliverList(
+                  delegate: SliverChildBuilderDelegate(
+                    (context, index) {
+                      final group = groups[index];
+                      final isTrip = group.kind == GroupKind.trip;
+                      final memberLabel =
+                          '${group.memberCount} ${group.memberCount == 1 ? 'member' : 'members'}';
+
+                      return Padding(
+                        padding: EdgeInsets.only(
+                          bottom: index == groups.length - 1 ? 0 : 10,
+                        ),
+                        child: Container(
+                          decoration: AppColors.cardDecoration(radius: 18),
+                          child: Material(
+                            type: MaterialType.transparency,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(18),
+                              onTap: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => GroupDetailsScreen(
+                                      group: group,
+                                      groupService: _groupService,
+                                      authService: _authService,
+                                      reminderService: _reminderService,
+                                      onSelectRootTab: _selectRootTab,
+                                    ),
+                                  ),
+                                );
+                              },
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(14, 12, 6, 12),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 40,
+                                      height: 40,
+                                      decoration: BoxDecoration(
+                                        color: AppColors.ink,
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      child: Icon(
+                                        isTrip
+                                            ? Icons.flight_takeoff_outlined
+                                            : Icons.groups_outlined,
+                                        size: 19,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            group.name,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.w700,
+                                              fontSize: 15.5,
+                                              color: AppColors.ink,
+                                              letterSpacing: -0.2,
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          const SizedBox(height: 3),
+                                          Text(
+                                            '${isTrip ? 'Trip' : 'Shared group'} · $memberLabel',
+                                            style: const TextStyle(
+                                              fontSize: 12.5,
+                                              color: AppColors.muted,
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 9,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.subtleSurface,
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                      ),
+                                      child: Text(
+                                        group.effectiveCurrency,
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: AppColors.ink,
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(
+                                        Icons.link,
+                                        size: 20,
+                                        color: AppColors.muted,
+                                      ),
+                                      tooltip: 'Create invitation',
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () => _createInvitation(group),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                    childCount: groups.length,
+                  ),
+                ),
+              ),
+            ],
+          );
         }
 
         return Scaffold(
@@ -377,255 +710,23 @@ class _GroupsScreenState extends State<GroupsScreen>
                   reminderService: _reminderService,
                   onSelectRootTab: _selectRootTab,
                 ),
-          body: !isGroupsTab
-              ? PersonalDebtsScreen(
+          body: IndexedStack(
+            index: isGroupsTab ? 0 : 1,
+            children: [
+              groupsBody,
+              if (_hasVisitedPersonalDebts)
+                PersonalDebtsScreen(
                   authService: _authService,
                   groupService: _groupService,
                   reminderService: _reminderService,
                   onSelectRootTab: _selectRootTab,
+                  externalGroupsSnapshot: snapshot,
+                  onRetryExternalGroups: _retryGroups,
                 )
-              : () {
-            if (isWaiting) {
-              return const Center(
-                child: CircularProgressIndicator(color: AppColors.ink),
-              );
-            }
-
-            if (hasError) {
-              return Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Container(
-                    padding: const EdgeInsets.all(24),
-                    decoration: AppColors.cardDecoration(radius: 20),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.error_outline,
-                          size: 44,
-                          color: AppColors.negative,
-                        ),
-                        const SizedBox(height: 14),
-                        const Text(
-                          'Failed to load groups',
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.ink,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          '${snapshot.error}',
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontSize: 13.5,
-                            color: AppColors.muted,
-                          ),
-                        ),
-                        const SizedBox(height: 18),
-                        FilledButton(
-                          onPressed: () => setState(() {}),
-                          child: const Text('Retry'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }
-
-            if (groups.isEmpty) {
-              return SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  12,
-                  16,
-                  AppBottomNavBar.bottomScrollPadding(context),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    BalancesSummarySection(
-                      userId: effectiveUserId,
-                      groups: const [],
-                      groupService: _groupService,
-                    ),
-                    const SizedBox(height: 18),
-                    _EmptyGroups(
-                      userName: user?.displayName,
-                      onCreateGroup: _createGroup,
-                    ),
-                  ],
-                ),
-              );
-            }
-
-            return CustomScrollView(
-              slivers: [
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        BalancesSummarySection(
-                          userId: effectiveUserId,
-                          groups: groups,
-                          groupService: _groupService,
-                        ),
-                        const SizedBox(height: 18),
-                        const Text(
-                          'Your groups',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.ink,
-                            letterSpacing: -0.2,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    0,
-                    16,
-                    AppBottomNavBar.bottomScrollPadding(context, hasFab: true),
-                  ),
-                  sliver: SliverList(
-                    delegate: SliverChildBuilderDelegate(
-                      (context, index) {
-                        final group = groups[index];
-                        final isTrip = group.kind == GroupKind.trip;
-                        final memberLabel =
-                            '${group.memberCount} ${group.memberCount == 1 ? 'member' : 'members'}';
-
-                        return Padding(
-                          padding: EdgeInsets.only(
-                            bottom: index == groups.length - 1 ? 0 : 10,
-                          ),
-                          child: Container(
-                            decoration: AppColors.cardDecoration(radius: 18),
-                            child: Material(
-                              type: MaterialType.transparency,
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(18),
-                                onTap: () {
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) => GroupDetailsScreen(
-                                        group: group,
-                                        groupService: _groupService,
-                                        authService: _authService,
-                                        reminderService: _reminderService,
-                                        onSelectRootTab: _selectRootTab,
-                                      ),
-                                    ),
-                                  );
-                                },
-                                child: Padding(
-                                  padding:
-                                      const EdgeInsets.fromLTRB(14, 12, 6, 12),
-                                  child: Row(
-                                    children: [
-                                      Container(
-                                        width: 40,
-                                        height: 40,
-                                        decoration: BoxDecoration(
-                                          color: AppColors.ink,
-                                          borderRadius:
-                                              BorderRadius.circular(12),
-                                        ),
-                                        child: Icon(
-                                          isTrip
-                                              ? Icons.flight_takeoff_outlined
-                                              : Icons.groups_outlined,
-                                          size: 19,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Text(
-                                              group.name,
-                                              style: const TextStyle(
-                                                fontWeight: FontWeight.w700,
-                                                fontSize: 15.5,
-                                                color: AppColors.ink,
-                                                letterSpacing: -0.2,
-                                              ),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                            const SizedBox(height: 3),
-                                            Text(
-                                              '${isTrip ? 'Trip' : 'Shared group'} · $memberLabel',
-                                              style: const TextStyle(
-                                                fontSize: 12.5,
-                                                color: AppColors.muted,
-                                              ),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 9,
-                                          vertical: 4,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: AppColors.subtleSurface,
-                                          borderRadius:
-                                              BorderRadius.circular(999),
-                                        ),
-                                        child: Text(
-                                          group.effectiveCurrency,
-                                          style: const TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w600,
-                                            color: AppColors.ink,
-                                          ),
-                                        ),
-                                      ),
-                                      IconButton(
-                                        icon: const Icon(
-                                          Icons.link,
-                                          size: 20,
-                                          color: AppColors.muted,
-                                        ),
-                                        tooltip: 'Create invitation',
-                                        visualDensity: VisualDensity.compact,
-                                        onPressed: () =>
-                                            _createInvitation(group),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        );
-                      },
-                      childCount: groups.length,
-                    ),
-                  ),
-                ),
-              ],
-            );
-          }(),
+              else
+                const SizedBox.shrink(),
+            ],
+          ),
         );
       },
     );

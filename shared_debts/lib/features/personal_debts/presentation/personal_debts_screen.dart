@@ -29,12 +29,16 @@ class PersonalDebtsScreen extends StatefulWidget {
     this.groupService,
     this.reminderService,
     this.onSelectRootTab,
+    this.externalGroupsSnapshot,
+    this.onRetryExternalGroups,
   });
 
   final AuthService? authService;
   final GroupService? groupService;
   final ReminderService? reminderService;
   final ValueChanged<AppBottomNavTab>? onSelectRootTab;
+  final AsyncSnapshot<List<Group>>? externalGroupsSnapshot;
+  final VoidCallback? onRetryExternalGroups;
 
   @override
   State<PersonalDebtsScreen> createState() => _PersonalDebtsScreenState();
@@ -45,6 +49,15 @@ class _PersonalDebtsScreenState extends State<PersonalDebtsScreen> {
   late GroupService _groupService;
   late ReminderService _reminderService;
   int _retryCounter = 0;
+
+  Stream<List<Group>>? _groupsStream;
+  String? _groupsStreamUserId;
+  GroupService? _groupsStreamService;
+  int _groupsStreamRetryCounter = -1;
+
+  List<SharedPersonSummary>? _cachedPeople;
+  String? _cachedPeopleUserId;
+  List<Group>? _cachedPeopleGroups;
 
   @override
   void initState() {
@@ -62,6 +75,8 @@ class _PersonalDebtsScreenState extends State<PersonalDebtsScreen> {
     }
     if (widget.groupService != oldWidget.groupService) {
       _groupService = widget.groupService ?? GroupService();
+      _groupsStream = null;
+      _cachedPeople = null;
     }
     if (widget.reminderService != oldWidget.reminderService) {
       _reminderService = widget.reminderService ?? ReminderService();
@@ -69,6 +84,36 @@ class _PersonalDebtsScreenState extends State<PersonalDebtsScreen> {
   }
 
   User? get _currentUser => _authService.currentUser;
+
+  Stream<List<Group>> _getGroupsStream(String effectiveUserId) {
+    if (_groupsStream == null ||
+        _groupsStreamUserId != effectiveUserId ||
+        _groupsStreamService != _groupService ||
+        _groupsStreamRetryCounter != _retryCounter) {
+      _groupsStreamUserId = effectiveUserId;
+      _groupsStreamService = _groupService;
+      _groupsStreamRetryCounter = _retryCounter;
+      _groupsStream = _groupService.streamGroups(effectiveUserId);
+    }
+    return _groupsStream!;
+  }
+
+  List<SharedPersonSummary> _getPeople(
+    String effectiveUserId,
+    List<Group> groups,
+  ) {
+    if (_cachedPeople == null ||
+        _cachedPeopleUserId != effectiveUserId ||
+        !identical(_cachedPeopleGroups, groups)) {
+      _cachedPeopleUserId = effectiveUserId;
+      _cachedPeopleGroups = groups;
+      _cachedPeople = buildSharedPeopleList(
+        currentUserId: effectiveUserId,
+        groups: groups,
+      );
+    }
+    return _cachedPeople!;
+  }
 
   void _openPersonDetail(SharedPersonSummary person) {
     Navigator.push(
@@ -86,145 +131,154 @@ class _PersonalDebtsScreenState extends State<PersonalDebtsScreen> {
     );
   }
 
+  Widget _buildBody(
+    BuildContext context,
+    String effectiveUserId,
+    AsyncSnapshot<List<Group>> snapshot,
+  ) {
+    final isWaiting =
+        snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData;
+    if (isWaiting) {
+      return const Center(
+        child: CircularProgressIndicator(color: AppColors.ink),
+      );
+    }
+
+    if (snapshot.hasError) {
+      return _CenteredStatusCard(
+        icon: Icons.error_outline,
+        iconColor: AppColors.negative,
+        title: 'Could not load people',
+        subtitle: 'Please check your connection and try again.',
+        actionLabel: 'Retry',
+        onAction: widget.externalGroupsSnapshot != null
+            ? (widget.onRetryExternalGroups ?? () {})
+            : () => setState(() {
+                  _retryCounter++;
+                  _groupsStream = null;
+                }),
+      );
+    }
+
+    final groups = snapshot.data ?? const <Group>[];
+    final people = _getPeople(effectiveUserId, groups);
+
+    if (people.isEmpty) {
+      return const _CenteredStatusCard(
+        icon: Icons.people_outline,
+        iconColor: AppColors.ink,
+        title: 'No shared group members found',
+        subtitle: 'When you share a group with someone else, they will appear here.',
+      );
+    }
+
+    return ListView.separated(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        12,
+        16,
+        AppBottomNavBar.bottomScrollPadding(context),
+      ),
+      itemCount: people.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      itemBuilder: (context, index) {
+        final person = people[index];
+        final initial = person.firstName.isNotEmpty
+            ? String.fromCharCode(person.firstName.runes.first).toUpperCase()
+            : 'M';
+        final groupCountText =
+            '${person.sharedGroupCount} '
+            '${person.sharedGroupCount == 1 ? 'shared group' : 'shared groups'}';
+
+        return Container(
+          decoration: AppColors.cardDecoration(radius: 18),
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(18),
+              onTap: () => _openPersonDetail(person),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 19,
+                      backgroundColor: AppColors.ink,
+                      child: Text(
+                        initial,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            person.firstName,
+                            style: const TextStyle(
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.ink,
+                              letterSpacing: -0.2,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            groupCountText,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: AppColors.muted,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(
+                      Icons.chevron_right,
+                      color: AppColors.hint,
+                      size: 20,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final effectiveUserId = _currentUser?.uid ?? 'guest_user';
+    final externalSnap = widget.externalGroupsSnapshot;
 
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
         title: const Text('Personal debts'),
       ),
-      body: StreamBuilder<List<Group>>(
-        key: ValueKey(_retryCounter),
-        initialData: _groupService.getInitialGroups(effectiveUserId),
-        stream: _groupService.streamGroups(effectiveUserId),
-        builder: (context, snapshot) {
-          final isWaiting =
-              snapshot.connectionState == ConnectionState.waiting &&
-                  !snapshot.hasData;
-          if (isWaiting) {
-            return const Center(
-              child: CircularProgressIndicator(color: AppColors.ink),
-            );
-          }
-
-          if (snapshot.hasError) {
-            return _CenteredStatusCard(
-              icon: Icons.error_outline,
-              iconColor: AppColors.negative,
-              title: 'Could not load people',
-              subtitle: 'Please check your connection and try again.',
-              actionLabel: 'Retry',
-              onAction: () => setState(() => _retryCounter++),
-            );
-          }
-
-          final groups = snapshot.data ?? const <Group>[];
-          final people = buildSharedPeopleList(
-            currentUserId: effectiveUserId,
-            groups: groups,
-          );
-
-          if (people.isEmpty) {
-            return const _CenteredStatusCard(
-              icon: Icons.people_outline,
-              iconColor: AppColors.ink,
-              title: 'No shared group members found',
-              subtitle:
-                  'When you share a group with someone else, they will appear here.',
-            );
-          }
-
-          return ListView.separated(
-            padding: EdgeInsets.fromLTRB(
-              16,
-              12,
-              16,
-              AppBottomNavBar.bottomScrollPadding(context),
+      body: externalSnap != null
+          ? _buildBody(context, effectiveUserId, externalSnap)
+          : StreamBuilder<List<Group>>(
+              key: ValueKey(_retryCounter),
+              initialData: _groupService.getInitialGroups(effectiveUserId),
+              stream: _getGroupsStream(effectiveUserId),
+              builder: (context, snapshot) =>
+                  _buildBody(context, effectiveUserId, snapshot),
             ),
-            itemCount: people.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 10),
-            itemBuilder: (context, index) {
-              final person = people[index];
-              final initial = person.firstName.isNotEmpty
-                  ? String.fromCharCode(person.firstName.runes.first)
-                      .toUpperCase()
-                  : 'M';
-              final groupCountText =
-                  '${person.sharedGroupCount} '
-                  '${person.sharedGroupCount == 1 ? 'shared group' : 'shared groups'}';
-
-              return Container(
-                decoration: AppColors.cardDecoration(radius: 18),
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(18),
-                    onTap: () => _openPersonDetail(person),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 12,
-                      ),
-                      child: Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 19,
-                            backgroundColor: AppColors.ink,
-                            child: Text(
-                              initial,
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  person.firstName,
-                                  style: const TextStyle(
-                                    fontSize: 15.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppColors.ink,
-                                    letterSpacing: -0.2,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  groupCountText,
-                                  style: const TextStyle(
-                                    fontSize: 12.5,
-                                    color: AppColors.muted,
-                                  ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Icon(
-                            Icons.chevron_right,
-                            color: AppColors.hint,
-                            size: 20,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          );
-        },
-      ),
     );
   }
 }
@@ -277,6 +331,13 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
   final Set<String> _paymentsLoaded = {};
   final Set<String> _expensesLoaded = {};
 
+  int _dataVersion = 0;
+  int _computedVersion = -1;
+  bool _wasLoading = true;
+  PersonalPersonReport? _cachedReport;
+  List<DebtOffsetRequest> _cachedPendingRequestsForPair = const [];
+  List<DebtOffsetProposal> _cachedOffsetProposals = const [];
+
   @override
   void initState() {
     super.initState();
@@ -284,6 +345,7 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
     _groupService = widget.groupService ?? GroupService();
     _reminderService = widget.reminderService ?? ReminderService();
     _subscribeAll();
+    _wasLoading = _isLoading;
   }
 
   @override
@@ -334,6 +396,12 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
     _offsetRequests = const [];
     _groupsLoaded = false;
     _errorMessage = null;
+    _dataVersion++;
+    _computedVersion = -1;
+    _cachedReport = null;
+    _cachedPendingRequestsForPair = const [];
+    _cachedOffsetProposals = const [];
+    _wasLoading = true;
   }
 
   void _subscribeAll() {
@@ -341,13 +409,18 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
     final initialOffsets = _groupService.getInitialDebtOffsetRequests(userId);
     if (initialOffsets != null) {
       _offsetRequests = initialOffsets;
+      _dataVersion++;
     }
     _offsetRequestsSub = _groupService.streamDebtOffsetRequests(userId).listen(
       (requests) {
         if (!mounted) return;
-        setState(() {
-          _offsetRequests = requests;
-        });
+        _offsetRequests = requests;
+        _dataVersion++;
+        final loadingNow = _isLoading;
+        if (!loadingNow || loadingNow != _wasLoading) {
+          _wasLoading = loadingNow;
+          setState(() {});
+        }
       },
       onError: (_) {},
     );
@@ -356,40 +429,54 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
     if (initialGroups != null) {
       _allGroups = initialGroups;
       _groupsLoaded = true;
+      _dataVersion++;
       _syncSharedGroupStreams(initialGroups);
     }
 
     _groupsSub = _groupService.streamGroups(userId).listen(
       (groups) {
         if (!mounted) return;
-        setState(() {
-          _allGroups = groups;
-          _groupsLoaded = true;
-          _errorMessage = null;
-        });
+        _allGroups = groups;
+        _groupsLoaded = true;
+        _errorMessage = null;
+        _dataVersion++;
         _syncSharedGroupStreams(groups);
+        final loadingNow = _isLoading;
+        _wasLoading = loadingNow;
+        setState(() {});
       },
       onError: (Object error) {
         if (!mounted) return;
         setState(() {
           _groupsLoaded = true;
+          _wasLoading = _isLoading;
           _errorMessage = 'Could not load shared groups. Please try again.';
         });
       },
     );
   }
 
+  void _onSubcollectionUpdate() {
+    _dataVersion++;
+    final loadingNow = _isLoading;
+    if (!loadingNow || loadingNow != _wasLoading) {
+      _wasLoading = loadingNow;
+      setState(() {});
+    }
+  }
+
   void _syncSharedGroupStreams(List<Group> groups) {
     final userId = _effectiveUserId;
-    final accessibleGroups =
-        groups.where((g) => g.memberIds.contains(userId)).toList();
-    final activeIds = accessibleGroups.map((g) => g.id).toSet();
-    final sharedTripIds = accessibleGroups
+    final sharedGroups = groups
         .where(
           (g) =>
-              g.kind == GroupKind.trip &&
+              g.memberIds.contains(userId) &&
               g.memberIds.contains(widget.otherUserId),
         )
+        .toList();
+    final activeIds = sharedGroups.map((g) => g.id).toSet();
+    final sharedTripIds = sharedGroups
+        .where((g) => g.kind == GroupKind.trip)
         .map((g) => g.id)
         .toSet();
 
@@ -404,31 +491,31 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
         _debtsLoaded.remove(id);
         _paymentsLoaded.remove(id);
         _expensesLoaded.remove(id);
+        _dataVersion++;
       }
     }
 
-    for (final group in accessibleGroups) {
+    for (final group in sharedGroups) {
       final id = group.id;
       if (!_debtSubs.containsKey(id)) {
         final initialDebts = _groupService.getInitialDebts(id);
         if (initialDebts != null) {
           _debtsByGroup[id] = initialDebts;
           _debtsLoaded.add(id);
+          _dataVersion++;
         }
         _debtSubs[id] = _groupService.streamDebts(id).listen(
           (debts) {
             if (!mounted) return;
-            setState(() {
-              _debtsByGroup[id] = debts;
-              _debtsLoaded.add(id);
-            });
+            _debtsByGroup[id] = debts;
+            _debtsLoaded.add(id);
+            _onSubcollectionUpdate();
           },
           onError: (_) {
             if (!mounted) return;
-            setState(() {
-              _debtsLoaded.add(id);
-              _errorMessage ??= 'Some group records could not be loaded.';
-            });
+            _debtsLoaded.add(id);
+            _errorMessage ??= 'Some group records could not be loaded.';
+            _onSubcollectionUpdate();
           },
         );
       }
@@ -438,21 +525,20 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
         if (initialPayments != null) {
           _paymentsByGroup[id] = initialPayments;
           _paymentsLoaded.add(id);
+          _dataVersion++;
         }
         _paymentSubs[id] = _groupService.streamPayments(id).listen(
           (payments) {
             if (!mounted) return;
-            setState(() {
-              _paymentsByGroup[id] = payments;
-              _paymentsLoaded.add(id);
-            });
+            _paymentsByGroup[id] = payments;
+            _paymentsLoaded.add(id);
+            _onSubcollectionUpdate();
           },
           onError: (_) {
             if (!mounted) return;
-            setState(() {
-              _paymentsLoaded.add(id);
-              _errorMessage ??= 'Some payment records could not be loaded.';
-            });
+            _paymentsLoaded.add(id);
+            _errorMessage ??= 'Some payment records could not be loaded.';
+            _onSubcollectionUpdate();
           },
         );
       }
@@ -463,21 +549,20 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
           if (initialExpenses != null) {
             _expensesByGroup[id] = initialExpenses;
             _expensesLoaded.add(id);
+            _dataVersion++;
           }
           _expenseSubs[id] = _groupService.streamExpenses(id).listen(
             (expenses) {
               if (!mounted) return;
-              setState(() {
-                _expensesByGroup[id] = expenses;
-                _expensesLoaded.add(id);
-              });
+              _expensesByGroup[id] = expenses;
+              _expensesLoaded.add(id);
+              _onSubcollectionUpdate();
             },
             onError: (_) {
               if (!mounted) return;
-              setState(() {
-                _expensesLoaded.add(id);
-                _errorMessage ??= 'Some expense records could not be loaded.';
-              });
+              _expensesLoaded.add(id);
+              _errorMessage ??= 'Some expense records could not be loaded.';
+              _onSubcollectionUpdate();
             },
           );
         }
@@ -487,6 +572,38 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
         _expensesLoaded.add(id);
       }
     }
+    _wasLoading = _isLoading;
+  }
+
+  void _ensureComputed() {
+    if (_computedVersion == _dataVersion && _cachedReport != null) {
+      return;
+    }
+    _cachedReport = calculatePersonalPersonReport(
+      currentUserId: _effectiveUserId,
+      otherUserId: widget.otherUserId,
+      allGroups: _allGroups,
+      debtsByGroup: _debtsByGroup,
+      paymentsByGroup: _paymentsByGroup,
+      expensesByGroup: _expensesByGroup,
+    );
+    _cachedPendingRequestsForPair = _offsetRequests
+        .where(
+          (r) =>
+              r.isPending &&
+              r.participantIds.contains(_effectiveUserId) &&
+              r.participantIds.contains(widget.otherUserId),
+        )
+        .toList();
+    _cachedOffsetProposals = findCircularOffsetProposals(
+      currentUserId: _effectiveUserId,
+      focusOtherUserId: widget.otherUserId,
+      allGroups: _allGroups,
+      debtsByGroup: _debtsByGroup,
+      paymentsByGroup: _paymentsByGroup,
+      pendingRequests: _offsetRequests,
+    );
+    _computedVersion = _dataVersion;
   }
 
   bool get _isLoading {
@@ -581,37 +698,37 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final report = calculatePersonalPersonReport(
-      currentUserId: _effectiveUserId,
-      otherUserId: widget.otherUserId,
-      allGroups: _allGroups,
-      debtsByGroup: _debtsByGroup,
-      paymentsByGroup: _paymentsByGroup,
-      expensesByGroup: _expensesByGroup,
-    );
+    final isLoading = _isLoading;
+    final PersonalPersonReport? report;
+    final List<DebtOffsetRequest> pendingRequestsForPair;
+    final List<DebtOffsetProposal> offsetProposals;
+    final String personName;
+    final int sharedCount;
 
-    final pendingRequestsForPair = _offsetRequests
-        .where(
-          (r) =>
-              r.isPending &&
-              r.participantIds.contains(_effectiveUserId) &&
-              r.participantIds.contains(widget.otherUserId),
-        )
-        .toList();
-
-    final offsetProposals = findCircularOffsetProposals(
-      currentUserId: _effectiveUserId,
-      focusOtherUserId: widget.otherUserId,
-      allGroups: _allGroups,
-      debtsByGroup: _debtsByGroup,
-      paymentsByGroup: _paymentsByGroup,
-      pendingRequests: _offsetRequests,
-    );
-
-    final personName = report.person.sharedGroups.isNotEmpty
-        ? report.person.firstName
-        : widget.initialFirstName;
-    final sharedCount = report.person.sharedGroupCount;
+    if (isLoading) {
+      report = null;
+      pendingRequestsForPair = const [];
+      offsetProposals = const [];
+      personName = widget.initialFirstName;
+      sharedCount = _groupsLoaded
+          ? _allGroups
+              .where(
+                (g) =>
+                    g.memberIds.contains(_effectiveUserId) &&
+                    g.memberIds.contains(widget.otherUserId),
+              )
+              .length
+          : 0;
+    } else {
+      _ensureComputed();
+      report = _cachedReport!;
+      pendingRequestsForPair = _cachedPendingRequestsForPair;
+      offsetProposals = _cachedOffsetProposals;
+      personName = report.person.sharedGroups.isNotEmpty
+          ? report.person.firstName
+          : widget.initialFirstName;
+      sharedCount = report.person.sharedGroupCount;
+    }
     final isKeyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
 
     return Scaffold(
@@ -656,13 +773,14 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
         ),
       ),
       body: () {
-        if (_isLoading) {
+        if (isLoading) {
           return const Center(
             child: CircularProgressIndicator(color: AppColors.ink),
           );
         }
 
-        if (_errorMessage != null && report.groupBreakdowns.isEmpty) {
+        final activeReport = report!;
+        if (_errorMessage != null && activeReport.groupBreakdowns.isEmpty) {
           return _CenteredStatusCard(
             icon: Icons.error_outline,
             iconColor: AppColors.negative,
@@ -682,152 +800,182 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
           );
         }
 
-        return ListView(
-          padding: EdgeInsets.fromLTRB(
-            16,
-            12,
-            16,
-            AppBottomNavBar.bottomScrollPadding(context),
-          ),
-          children: [
-            if (_errorMessage != null) ...[
-              Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.warningSoft,
-                  border: Border.all(color: AppColors.warningBorder),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Row(
+        final hasBreakdowns = activeReport.groupBreakdowns.isNotEmpty;
+        return CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                12,
+                16,
+                hasBreakdowns ? 0 : AppBottomNavBar.bottomScrollPadding(context),
+              ),
+              sliver: SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Icon(
-                      Icons.warning_amber_rounded,
-                      size: 18,
-                      color: AppColors.warning,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _errorMessage!,
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          color: AppColors.warning,
+                    if (_errorMessage != null) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppColors.warningSoft,
+                          border: Border.all(color: AppColors.warningBorder),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.warning_amber_rounded,
+                              size: 18,
+                              color: AppColors.warning,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _errorMessage!,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: AppColors.warning,
+                                ),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _retry,
+                              child: const Text('Retry'),
+                            ),
+                          ],
                         ),
                       ),
+                    ],
+
+                    // -------------------------------------------------------
+                    // Overall balance across shared groups (separated by currency)
+                    // -------------------------------------------------------
+                    const Text(
+                      'Overall balance',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.ink,
+                        letterSpacing: -0.2,
+                      ),
                     ),
-                    TextButton(
-                      onPressed: _retry,
-                      child: const Text('Retry'),
+                    const SizedBox(height: 8),
+                    if (!activeReport.hasAnyOpenBalance)
+                      Container(
+                        decoration: AppColors.cardDecoration(radius: 18),
+                        padding: const EdgeInsets.all(16),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.check_circle_outline,
+                              size: 20,
+                              color: AppColors.positive,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'No open debts with $personName',
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.ink,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      for (int i = 0;
+                          i < activeReport.currencyBalances.length;
+                          i++) ...[
+                        if (i > 0) const SizedBox(height: 10),
+                        _CurrencyBalanceCard(
+                          balance: activeReport.currencyBalances[i],
+                          otherFirstName: personName,
+                        ),
+                      ],
+
+                    // -------------------------------------------------------
+                    // Circular Debt Offset Proposals & Pending Requests
+                    // -------------------------------------------------------
+                    if (pendingRequestsForPair.isNotEmpty ||
+                        offsetProposals.isNotEmpty) ...[
+                      const SizedBox(height: 18),
+                      for (final req in pendingRequestsForPair)
+                        PendingDebtOffsetCard(
+                          request: req,
+                          currentUserId: _effectiveUserId,
+                          onReview: () => _reviewPendingRequest(req),
+                        ),
+                      for (final proposal in offsetProposals)
+                        DebtOffsetProposalCard(
+                          proposal: proposal,
+                          currentUserId: _effectiveUserId,
+                          onReview: () => _reviewAndSendProposal(proposal),
+                        ),
+                    ],
+
+                    // -------------------------------------------------------
+                    // Group-by-group breakdown
+                    // -------------------------------------------------------
+                    const SizedBox(height: 20),
+                    const Text(
+                      'By group',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.ink,
+                        letterSpacing: -0.2,
+                      ),
                     ),
+                    const SizedBox(height: 8),
+                    if (!hasBreakdowns)
+                      Container(
+                        decoration: AppColors.cardDecoration(radius: 18),
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          'No debts or payments recorded between you and $personName yet.',
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
-            ],
-
-            // ---------------------------------------------------------------
-            // Overall balance across shared groups (separated by currency)
-            // ---------------------------------------------------------------
-            const Text(
-              'Overall balance',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                color: AppColors.ink,
-                letterSpacing: -0.2,
-              ),
             ),
-            const SizedBox(height: 8),
-            if (!report.hasAnyOpenBalance)
-              Container(
-                decoration: AppColors.cardDecoration(radius: 18),
-                padding: const EdgeInsets.all(16),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.check_circle_outline,
-                      size: 20,
-                      color: AppColors.positive,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'No open debts with $personName',
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.ink,
+            if (hasBreakdowns)
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  0,
+                  16,
+                  AppBottomNavBar.bottomScrollPadding(context),
+                ),
+                sliver: SliverList(
+                  delegate: SliverChildBuilderDelegate(
+                    (context, index) => Padding(
+                      padding: EdgeInsets.only(
+                        bottom: index == activeReport.groupBreakdowns.length - 1
+                            ? 0
+                            : 10,
+                      ),
+                      child: _GroupBreakdownCard(
+                        breakdown: activeReport.groupBreakdowns[index],
+                        otherFirstName: personName,
+                        onOpenGroup: () => _openOriginalGroup(
+                          activeReport.groupBreakdowns[index].group,
                         ),
                       ),
                     ),
-                  ],
-                ),
-              )
-            else
-              for (int i = 0; i < report.currencyBalances.length; i++) ...[
-                if (i > 0) const SizedBox(height: 10),
-                _CurrencyBalanceCard(
-                  balance: report.currencyBalances[i],
-                  otherFirstName: personName,
-                ),
-              ],
-
-            // ---------------------------------------------------------------
-            // Circular Debt Offset Proposals & Pending Requests
-            // ---------------------------------------------------------------
-            if (pendingRequestsForPair.isNotEmpty ||
-                offsetProposals.isNotEmpty) ...[
-              const SizedBox(height: 18),
-              for (final req in pendingRequestsForPair)
-                PendingDebtOffsetCard(
-                  request: req,
-                  currentUserId: _effectiveUserId,
-                  onReview: () => _reviewPendingRequest(req),
-                ),
-              for (final proposal in offsetProposals)
-                DebtOffsetProposalCard(
-                  proposal: proposal,
-                  currentUserId: _effectiveUserId,
-                  onReview: () => _reviewAndSendProposal(proposal),
-                ),
-            ],
-
-            // ---------------------------------------------------------------
-            // Group-by-group breakdown
-            // ---------------------------------------------------------------
-            const SizedBox(height: 20),
-            const Text(
-              'By group',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                color: AppColors.ink,
-                letterSpacing: -0.2,
-              ),
-            ),
-            const SizedBox(height: 8),
-            if (report.groupBreakdowns.isEmpty)
-              Container(
-                decoration: AppColors.cardDecoration(radius: 18),
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  'No debts or payments recorded between you and $personName yet.',
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    color: AppColors.muted,
+                    childCount: activeReport.groupBreakdowns.length,
                   ),
                 ),
-              )
-            else
-              for (int i = 0; i < report.groupBreakdowns.length; i++) ...[
-                if (i > 0) const SizedBox(height: 10),
-                _GroupBreakdownCard(
-                  breakdown: report.groupBreakdowns[i],
-                  otherFirstName: personName,
-                  onOpenGroup: () =>
-                      _openOriginalGroup(report.groupBreakdowns[i].group),
-                ),
-              ],
+              ),
           ],
         );
       }(),

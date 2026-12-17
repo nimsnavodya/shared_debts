@@ -32,6 +32,10 @@ class StartupLoadingScreen extends StatelessWidget {
             final maxLogoHeight =
                 (constraints.maxHeight * 0.28).clamp(56.0, 120.0);
 
+            final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
+            final decodedLogoWidth =
+                (maxLogoWidth * devicePixelRatio).round().clamp(1, 1024);
+
             return Center(
               child: SingleChildScrollView(
                 padding: EdgeInsets.symmetric(
@@ -50,6 +54,7 @@ class StartupLoadingScreen extends StatelessWidget {
                         logoAssetPath,
                         fit: BoxFit.contain,
                         filterQuality: FilterQuality.high,
+                        cacheWidth: decodedLogoWidth,
                         semanticLabel: 'Sharevel',
                       ),
                     ),

@@ -64,43 +64,46 @@ class AppBottomNavBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
-        child: Center(
-          heightFactor: 1,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 360),
-            child: Container(
-              height: 64,
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: AppColors.ink,
-                borderRadius: BorderRadius.circular(999),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x26000000),
-                    blurRadius: 18,
-                    offset: Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: Material(
-                type: MaterialType.transparency,
-                child: Row(
-                  children: [
-                    for (final item in _items)
-                      Expanded(
-                        child: _BottomNavButton(
-                          item: item,
-                          isSelected: item.tab == selectedTab,
-                          showBadge: item.tab == AppBottomNavTab.notifications &&
-                              notificationBadgeCount > 0,
-                          onTap: () => onSelectTab(item.tab),
-                        ),
-                      ),
+    return RepaintBoundary(
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 14),
+          child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360),
+              child: Container(
+                height: 64,
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: AppColors.ink,
+                  borderRadius: BorderRadius.circular(999),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x26000000),
+                      blurRadius: 18,
+                      offset: Offset(0, 8),
+                    ),
                   ],
+                ),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Row(
+                    children: [
+                      for (final item in _items)
+                        Expanded(
+                          child: _BottomNavButton(
+                            item: item,
+                            isSelected: item.tab == selectedTab,
+                            showBadge:
+                                item.tab == AppBottomNavTab.notifications &&
+                                    notificationBadgeCount > 0,
+                            onTap: () => onSelectTab(item.tab),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),

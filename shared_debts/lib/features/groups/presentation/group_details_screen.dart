@@ -48,6 +48,26 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
   late AuthService _authService;
   late ReminderService _reminderService;
   String? _lastSyncedNameSignature;
+  String? _lastReminderRefreshSignature;
+  int _retryCounter = 0;
+
+  late Stream<Group?> _groupStream;
+  late Stream<List<Debt>> _debtsStream;
+  late Stream<List<Payment>> _paymentsStream;
+  Stream<List<TripExpense>>? _expensesStream;
+
+  String? _lastCalcGroupId;
+  List<String>? _lastCalcMemberIds;
+  List<Debt>? _lastCalcDebts;
+  List<Payment>? _lastCalcPayments;
+  List<TripExpense>? _lastCalcExpenses;
+
+  Map<String, double> _cachedBalances = const {};
+  List<SuggestedPayment> _cachedSuggestions = const [];
+  Map<String, double> _cachedRemainingByDebtId = const {};
+  bool _cachedAllSettled = true;
+  List<Payment> _cachedPendingPayments = const [];
+  List<Payment> _cachedHistoryPayments = const [];
 
   @override
   void initState() {
@@ -56,7 +76,75 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     _authService = widget.authService ?? AuthService();
     _reminderService = widget.reminderService ?? ReminderService();
 
+    _initStreams();
     _scheduleCurrentUserProfileNameSync(widget.group);
+  }
+
+  void _initStreams() {
+    _groupStream = _groupService.streamGroup(widget.group.id);
+    _debtsStream = _groupService.streamDebts(widget.group.id);
+    _paymentsStream = _groupService.streamPayments(widget.group.id);
+    _expensesStream = widget.group.kind == GroupKind.trip
+        ? _groupService.streamExpenses(widget.group.id)
+        : null;
+  }
+
+  Stream<List<TripExpense>> _getExpensesStream(bool isTrip) {
+    if (!isTrip) {
+      return _expensesStream ??= Stream.value(const <TripExpense>[]);
+    }
+    return _expensesStream ??= _groupService.streamExpenses(widget.group.id);
+  }
+
+  bool _memberListsEqual(List<String>? a, List<String> b) {
+    if (a == null || a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  void _ensureCalculations({
+    required Group group,
+    required List<Debt> debts,
+    required List<Payment> payments,
+    required List<TripExpense> expenses,
+  }) {
+    if (_lastCalcGroupId == group.id &&
+        _memberListsEqual(_lastCalcMemberIds, group.memberIds) &&
+        identical(_lastCalcDebts, debts) &&
+        identical(_lastCalcPayments, payments) &&
+        identical(_lastCalcExpenses, expenses)) {
+      return;
+    }
+    _lastCalcGroupId = group.id;
+    _lastCalcMemberIds = List<String>.of(group.memberIds);
+    _lastCalcDebts = debts;
+    _lastCalcPayments = payments;
+    _lastCalcExpenses = expenses;
+
+    final balances = Debt.calculateBalances(
+      group.memberIds,
+      debts,
+      payments: payments,
+      expenses: expenses,
+    );
+    _cachedBalances = balances;
+    _cachedSuggestions = Debt.calculateSuggestedPayments(balances);
+    _cachedRemainingByDebtId = Debt.calculateRemainingDebtAmounts(
+      debts,
+      payments,
+    );
+    _cachedAllSettled = balances.values.every((b) => b.abs() < 0.005);
+    _cachedPendingPayments = payments.where((p) => p.isPending).toList();
+    _cachedHistoryPayments = payments.where((p) => !p.isPending).toList();
+  }
+
+  void _retryDebts() {
+    setState(() {
+      _retryCounter++;
+      _initStreams();
+    });
   }
 
   void _scheduleCurrentUserProfileNameSync(Group group) {
@@ -86,14 +174,20 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
   @override
   void didUpdateWidget(covariant GroupDetailsScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    var reinit = widget.group.id != oldWidget.group.id;
     if (widget.groupService != oldWidget.groupService) {
       _groupService = widget.groupService ?? GroupService();
+      reinit = true;
     }
     if (widget.authService != oldWidget.authService) {
       _authService = widget.authService ?? AuthService();
     }
     if (widget.reminderService != oldWidget.reminderService) {
       _reminderService = widget.reminderService ?? ReminderService();
+    }
+    if (reinit) {
+      _lastReminderRefreshSignature = null;
+      _initStreams();
     }
   }
 
@@ -389,9 +483,10 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<Group?>(
+      key: ValueKey('group_${widget.group.id}_$_retryCounter'),
       initialData:
           _groupService.getInitialGroup(widget.group.id) ?? widget.group,
-      stream: _groupService.streamGroup(widget.group.id),
+      stream: _groupStream,
       builder: (context, groupSnapshot) {
         final group = groupSnapshot.data ?? widget.group;
         _activeGroup = group;
@@ -504,8 +599,9 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                   onSelectRootTab: widget.onSelectRootTab,
                 ),
           body: StreamBuilder<List<Debt>>(
+            key: ValueKey('debts_${group.id}_$_retryCounter'),
             initialData: _groupService.getInitialDebts(group.id),
-            stream: _groupService.streamDebts(group.id),
+            stream: _debtsStream,
             builder: (context, snapshot) {
               final isWaiting =
                   snapshot.connectionState == ConnectionState.waiting &&
@@ -552,7 +648,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                           ),
                           const SizedBox(height: 18),
                           FilledButton(
-                            onPressed: () => setState(() {}),
+                            onPressed: _retryDebts,
                             child: const Text('Retry'),
                           ),
                         ],
@@ -566,7 +662,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
 
               return StreamBuilder<List<Payment>>(
                 initialData: _groupService.getInitialPayments(group.id),
-                stream: _groupService.streamPayments(group.id),
+                stream: _paymentsStream,
                 builder: (context, paymentSnapshot) {
                   final payments = paymentSnapshot.data ?? const [];
 
@@ -574,46 +670,45 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                     initialData: isTrip
                         ? _groupService.getInitialExpenses(group.id)
                         : const <TripExpense>[],
-                    stream: isTrip
-                        ? _groupService.streamExpenses(group.id)
-                        : Stream.value(const <TripExpense>[]),
+                    stream: _getExpensesStream(isTrip),
                     builder: (context, expenseSnapshot) {
                       final expenses = expenseSnapshot.data ?? const [];
-                      final balances = Debt.calculateBalances(
-                        group.memberIds,
-                        debts,
+                      _ensureCalculations(
+                        group: group,
+                        debts: debts,
                         payments: payments,
                         expenses: expenses,
                       );
-                      final suggestions =
-                          Debt.calculateSuggestedPayments(balances);
-                      final remainingByDebtId =
-                          Debt.calculateRemainingDebtAmounts(
-                        debts,
-                        payments,
-                      );
-                      final allSettled =
-                          balances.values.every((b) => b.abs() < 0.005);
-                      final pendingPayments =
-                          payments.where((p) => p.isPending).toList();
-                      final historyPayments =
-                          payments.where((p) => !p.isPending).toList();
+                      final balances = _cachedBalances;
+                      final suggestions = _cachedSuggestions;
+                      final remainingByDebtId = _cachedRemainingByDebtId;
+                      final allSettled = _cachedAllSettled;
+                      final pendingPayments = _cachedPendingPayments;
+                      final historyPayments = _cachedHistoryPayments;
 
                       final currentUid = _currentUser?.uid;
                       if (currentUid != null && currentUid.isNotEmpty) {
-                        WidgetsBinding.instance.addPostFrameCallback((_) async {
-                          final settings = await _groupService
-                              .getReminderSettings(currentUid);
-                          await _reminderService.refreshForGroup(
-                            group: group,
-                            userId: currentUid,
-                            debts: debts,
-                            payments: payments,
-                            expenses: expenses,
-                            settings: settings,
-                            currency: groupCurrency,
-                          );
-                        });
+                        final rawBal = balances[currentUid] ?? 0.0;
+                        final owedAmount = rawBal < -0.005 ? -rawBal : 0.0;
+                        final reminderSignature =
+                            '${group.id}|$currentUid|$groupCurrency|${owedAmount.toStringAsFixed(2)}';
+                        if (_lastReminderRefreshSignature != reminderSignature) {
+                          _lastReminderRefreshSignature = reminderSignature;
+                          WidgetsBinding.instance.addPostFrameCallback((_) async {
+                            final settings = await _groupService
+                                .getReminderSettings(currentUid);
+                            await _reminderService.refreshForGroup(
+                              group: group,
+                              userId: currentUid,
+                              debts: debts,
+                              payments: payments,
+                              expenses: expenses,
+                              settings: settings,
+                              currency: groupCurrency,
+                              precomputedBalances: balances,
+                            );
+                          });
+                        }
                       }
 
                       return CustomScrollView(
@@ -819,106 +914,192 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                   // -----------------------------------------------------------
                   // Pending Payment Requests Section
                   // -----------------------------------------------------------
-                  if (pendingPayments.isNotEmpty)
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Pending requests',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.ink,
-                                letterSpacing: -0.2,
+                  if (pendingPayments.isNotEmpty) ...[
+                    if (pendingPayments.length <= 15)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Pending requests',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.ink,
+                                  letterSpacing: -0.2,
+                                ),
                               ),
+                              const SizedBox(height: 8),
+                              Column(
+                                children: pendingPayments
+                                    .map(_buildPendingPaymentCard)
+                                    .toList(),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    else ...[
+                      const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(16, 10, 16, 8),
+                          child: Text(
+                            'Pending requests',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.ink,
+                              letterSpacing: -0.2,
                             ),
-                            const SizedBox(height: 8),
-                            Column(
-                              children: pendingPayments
-                                  .map(_buildPendingPaymentCard)
-                                  .toList(),
-                            ),
-                          ],
+                          ),
                         ),
                       ),
-                    ),
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        sliver: SliverList(
+                          delegate: SliverChildBuilderDelegate(
+                            (context, index) => _buildPendingPaymentCard(
+                              pendingPayments[index],
+                            ),
+                            childCount: pendingPayments.length,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
 
                   // -----------------------------------------------------------
                   // Trip Expenses Section (for Trip groups)
                   // -----------------------------------------------------------
-                  if (isTrip)
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            SizedBox(
-                              width: double.infinity,
-                              child: Wrap(
-                                alignment: WrapAlignment.spaceBetween,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  const Text(
-                                    'Trip expenses',
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w700,
-                                      color: AppColors.ink,
-                                      letterSpacing: -0.2,
-                                    ),
-                                  ),
-                                  FilledButton.icon(
-                                    onPressed: _openAddExpenseDialog,
-                                    style: FilledButton.styleFrom(
-                                      backgroundColor: AppColors.ink,
-                                      foregroundColor: Colors.white,
-                                      visualDensity: VisualDensity.compact,
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 12,
-                                      ),
-                                      minimumSize: const Size(0, 34),
-                                      textStyle: const TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    icon: const Icon(Icons.add, size: 15),
-                                    label: const Text('Add expense'),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            if (expenses.isEmpty)
-                              Container(
+                  if (isTrip) ...[
+                    if (expenses.length <= 15)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              SizedBox(
                                 width: double.infinity,
-                                decoration:
-                                    AppColors.cardDecoration(radius: 16),
-                                padding: const EdgeInsets.all(14),
-                                child: const Text(
-                                  'No trip expenses yet. Tap "Add expense" to split a cost equally.',
+                                child: Wrap(
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  children: [
+                                    const Text(
+                                      'Trip expenses',
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppColors.ink,
+                                        letterSpacing: -0.2,
+                                      ),
+                                    ),
+                                    FilledButton.icon(
+                                      onPressed: _openAddExpenseDialog,
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: AppColors.ink,
+                                        foregroundColor: Colors.white,
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 12,
+                                        ),
+                                        minimumSize: const Size(0, 34),
+                                        textStyle: const TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      icon: const Icon(Icons.add, size: 15),
+                                      label: const Text('Add expense'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              if (expenses.isEmpty)
+                                Container(
+                                  width: double.infinity,
+                                  decoration:
+                                      AppColors.cardDecoration(radius: 16),
+                                  padding: const EdgeInsets.all(14),
+                                  child: const Text(
+                                    'No trip expenses yet. Tap "Add expense" to split a cost equally.',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: AppColors.muted,
+                                    ),
+                                  ),
+                                )
+                              else
+                                Column(
+                                  children: expenses
+                                      .map(_buildExpenseCard)
+                                      .toList(),
+                                ),
+                            ],
+                          ),
+                        ),
+                      )
+                    else ...[
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                          child: SizedBox(
+                            width: double.infinity,
+                            child: Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                const Text(
+                                  'Trip expenses',
                                   style: TextStyle(
-                                    fontSize: 13,
-                                    color: AppColors.muted,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.ink,
+                                    letterSpacing: -0.2,
                                   ),
                                 ),
-                              )
-                            else
-                              Column(
-                                children: expenses
-                                    .map(_buildExpenseCard)
-                                    .toList(),
-                              ),
-                          ],
+                                FilledButton.icon(
+                                  onPressed: _openAddExpenseDialog,
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: AppColors.ink,
+                                    foregroundColor: Colors.white,
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                    ),
+                                    minimumSize: const Size(0, 34),
+                                    textStyle: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.add, size: 15),
+                                  label: const Text('Add expense'),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        sliver: SliverList(
+                          delegate: SliverChildBuilderDelegate(
+                            (context, index) =>
+                                _buildExpenseCard(expenses[index]),
+                            childCount: expenses.length,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
 
                   // -----------------------------------------------------------
                   // Group Debts Section
@@ -1040,40 +1221,77 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                   // -----------------------------------------------------------
                   // Payment History Section
                   // -----------------------------------------------------------
-                  if (historyPayments.isNotEmpty)
-                    SliverToBoxAdapter(
-                      child: Padding(
+                  if (historyPayments.isNotEmpty) ...[
+                    if (historyPayments.length <= 15)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            16,
+                            10,
+                            16,
+                            AppBottomNavBar.bottomScrollPadding(
+                              context,
+                              hasFab: true,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Payment history',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.ink,
+                                  letterSpacing: -0.2,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Column(
+                                children: historyPayments
+                                    .map(_buildPaymentHistoryCard)
+                                    .toList(),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    else ...[
+                      const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(16, 10, 16, 8),
+                          child: Text(
+                            'Payment history',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.ink,
+                              letterSpacing: -0.2,
+                            ),
+                          ),
+                        ),
+                      ),
+                      SliverPadding(
                         padding: EdgeInsets.fromLTRB(
                           16,
-                          10,
+                          0,
                           16,
                           AppBottomNavBar.bottomScrollPadding(
                             context,
                             hasFab: true,
                           ),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Payment history',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.ink,
-                                letterSpacing: -0.2,
-                              ),
+                        sliver: SliverList(
+                          delegate: SliverChildBuilderDelegate(
+                            (context, index) => _buildPaymentHistoryCard(
+                              historyPayments[index],
                             ),
-                            const SizedBox(height: 8),
-                            Column(
-                              children: historyPayments
-                                  .map(_buildPaymentHistoryCard)
-                                  .toList(),
-                            ),
-                          ],
+                            childCount: historyPayments.length,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
+                  ],
                   ],
                 );
               },

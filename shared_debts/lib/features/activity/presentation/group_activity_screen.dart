@@ -40,6 +40,21 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
   late GroupService _groupService;
   late AuthService _authService;
   late ReminderService _reminderService;
+  int _retryCounter = 0;
+
+  late Stream<Group?> _groupStream;
+  late Stream<List<GroupActivity>> _activitiesStream;
+  late Stream<List<Debt>> _debtsStream;
+  late Stream<List<Payment>> _paymentsStream;
+  Stream<List<TripExpense>>? _expensesStream;
+  String? _activitiesStreamUserId;
+
+  bool? _lastRulesPending;
+  List<GroupActivity>? _lastRecordedActivities;
+  List<Debt>? _lastDebts;
+  List<TripExpense>? _lastExpenses;
+  List<Payment>? _lastPayments;
+  List<GroupActivity> _cachedTimeline = const [];
 
   @override
   void initState() {
@@ -47,19 +62,93 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
     _groupService = widget.groupService ?? GroupService();
     _authService = widget.authService ?? AuthService();
     _reminderService = widget.reminderService ?? ReminderService();
+    _initStreams();
+  }
+
+  void _initStreams() {
+    final userId = _currentUser?.uid;
+    _activitiesStreamUserId = userId;
+    _groupStream = _groupService.streamGroup(widget.group.id);
+    _activitiesStream = _groupService.streamActivities(
+      widget.group.id,
+      userId: userId,
+    );
+    _debtsStream = _groupService.streamDebts(widget.group.id);
+    _paymentsStream = _groupService.streamPayments(widget.group.id);
+    _expensesStream = widget.group.kind == GroupKind.trip
+        ? _groupService.streamExpenses(widget.group.id)
+        : null;
+  }
+
+  Stream<List<GroupActivity>> _getActivitiesStream(String? userId) {
+    if (_activitiesStreamUserId != userId) {
+      _activitiesStreamUserId = userId;
+      _activitiesStream = _groupService.streamActivities(
+        widget.group.id,
+        userId: userId,
+      );
+    }
+    return _activitiesStream;
+  }
+
+  Stream<List<TripExpense>> _getExpensesStream(bool isTrip) {
+    if (!isTrip) {
+      return _expensesStream ??= Stream.value(const <TripExpense>[]);
+    }
+    return _expensesStream ??= _groupService.streamExpenses(widget.group.id);
+  }
+
+  List<GroupActivity> _getTimeline({
+    required bool isActivityRulesPending,
+    required List<GroupActivity> recordedActivities,
+    required List<Debt> debts,
+    required List<TripExpense> expenses,
+    required List<Payment> payments,
+  }) {
+    if (_lastRulesPending == isActivityRulesPending &&
+        identical(_lastRecordedActivities, recordedActivities) &&
+        identical(_lastDebts, debts) &&
+        identical(_lastExpenses, expenses) &&
+        identical(_lastPayments, payments)) {
+      return _cachedTimeline;
+    }
+    _lastRulesPending = isActivityRulesPending;
+    _lastRecordedActivities = recordedActivities;
+    _lastDebts = debts;
+    _lastExpenses = expenses;
+    _lastPayments = payments;
+    _cachedTimeline = GroupActivity.buildTimeline(
+      recordedActivities: isActivityRulesPending ? const [] : recordedActivities,
+      debts: debts,
+      expenses: expenses,
+      payments: payments,
+    );
+    return _cachedTimeline;
+  }
+
+  void _retry() {
+    setState(() {
+      _retryCounter++;
+      _initStreams();
+    });
   }
 
   @override
   void didUpdateWidget(covariant GroupActivityScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    var reinit = widget.group.id != oldWidget.group.id;
     if (widget.groupService != oldWidget.groupService) {
       _groupService = widget.groupService ?? GroupService();
+      reinit = true;
     }
     if (widget.authService != oldWidget.authService) {
       _authService = widget.authService ?? AuthService();
     }
     if (widget.reminderService != oldWidget.reminderService) {
       _reminderService = widget.reminderService ?? ReminderService();
+    }
+    if (reinit) {
+      _initStreams();
     }
   }
 
@@ -90,9 +179,10 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
     final currentUserId = _currentUser?.uid;
 
     return StreamBuilder<Group?>(
+      key: ValueKey('activity_group_${widget.group.id}_$_retryCounter'),
       initialData:
           _groupService.getInitialGroup(widget.group.id) ?? widget.group,
-      stream: _groupService.streamGroup(widget.group.id),
+      stream: _groupStream,
       builder: (context, groupSnapshot) {
         final group = groupSnapshot.data ?? widget.group;
         final groupCurrency = group.effectiveCurrency;
@@ -138,30 +228,26 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
             ),
           ),
           body: StreamBuilder<List<GroupActivity>>(
+            key: ValueKey('activities_${group.id}_$_retryCounter'),
             initialData: _groupService.getInitialActivities(
               group.id,
               userId: currentUserId,
             ),
-            stream: _groupService.streamActivities(
-              group.id,
-              userId: currentUserId,
-            ),
+            stream: _getActivitiesStream(currentUserId),
             builder: (context, activitySnapshot) {
               return StreamBuilder<List<Debt>>(
                 initialData: _groupService.getInitialDebts(group.id),
-                stream: _groupService.streamDebts(group.id),
+                stream: _debtsStream,
                 builder: (context, debtSnapshot) {
                   return StreamBuilder<List<Payment>>(
                     initialData: _groupService.getInitialPayments(group.id),
-                    stream: _groupService.streamPayments(group.id),
+                    stream: _paymentsStream,
                     builder: (context, paymentSnapshot) {
                       return StreamBuilder<List<TripExpense>>(
                         initialData: isTrip
                             ? _groupService.getInitialExpenses(group.id)
                             : const <TripExpense>[],
-                        stream: isTrip
-                            ? _groupService.streamExpenses(group.id)
-                            : Stream.value(const <TripExpense>[]),
+                        stream: _getExpensesStream(isTrip),
                         builder: (context, expenseSnapshot) {
                           final sourceError = debtSnapshot.error ??
                               paymentSnapshot.error ??
@@ -202,10 +288,10 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
                             );
                           }
 
-                          final timeline = GroupActivity.buildTimeline(
-                            recordedActivities: isActivityRulesPending
-                                ? const []
-                                : (activitySnapshot.data ?? const []),
+                          final timeline = _getTimeline(
+                            isActivityRulesPending: isActivityRulesPending,
+                            recordedActivities:
+                                activitySnapshot.data ?? const [],
                             debts: debtSnapshot.data ?? const [],
                             expenses: isTrip
                                 ? (expenseSnapshot.data ?? const [])
@@ -336,7 +422,7 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
               ),
               const SizedBox(height: 18),
               FilledButton(
-                onPressed: () => setState(() {}),
+                onPressed: _retry,
                 child: const Text('Retry'),
               ),
             ],

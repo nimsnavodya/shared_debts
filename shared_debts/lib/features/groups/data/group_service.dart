@@ -338,7 +338,11 @@ class GroupService {
     if (firestore != null) {
       if (userId == 'guest_user') return defaultCurrency;
       try {
-        final doc = await firestore.collection('users').doc(userId).get();
+        final doc = await _withTimeout(
+          firestore.collection('users').doc(userId).get(),
+          duration: _firestoreReachabilityTimeout,
+          action: 'loading default currency',
+        );
         final raw = doc.data()?['defaultCurrency'];
         final resolved =
             (raw is String ? normalizeCurrencyCode(raw) : null) ??
@@ -369,10 +373,13 @@ class GroupService {
 
     final firestore = _firestore;
     if (firestore != null) {
-      await firestore.collection('users').doc(userId).set({
-        'defaultCurrency': normalized,
-        'updatedAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      await _withTimeout(
+        firestore.collection('users').doc(userId).set({
+          'defaultCurrency': normalized,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true)),
+        action: 'saving default currency',
+      );
       _inMemoryDefaultCurrencies[userId] = normalized;
       return;
     }
@@ -404,9 +411,12 @@ class GroupService {
 
     final firestore = _firestore;
     if (firestore != null) {
-      await firestore.collection('groups').doc(groupId).update({
-        'currency': normalized,
-      });
+      await _withTimeout(
+        firestore.collection('groups').doc(groupId).update({
+          'currency': normalized,
+        }),
+        action: 'updating group currency',
+      );
       return;
     }
 
@@ -514,15 +524,18 @@ class GroupService {
     if (firestore != null) {
       try {
         final docRef = firestore.collection('groups').doc();
-        await docRef.set({
-          'name': name,
-          'kind': kind.name,
-          'creatorId': creatorId,
-          'memberIds': [creatorId],
-          if (memberNames.isNotEmpty) 'memberNames': memberNames,
-          'currency': resolvedCurrency,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
+        await _withTimeout(
+          docRef.set({
+            'name': name,
+            'kind': kind.name,
+            'creatorId': creatorId,
+            'memberIds': [creatorId],
+            if (memberNames.isNotEmpty) 'memberNames': memberNames,
+            'currency': resolvedCurrency,
+            'createdAt': FieldValue.serverTimestamp(),
+          }),
+          action: 'creating group',
+        );
 
         debugPrint(
           'GroupService: Successfully saved group ${docRef.id} to Firestore.',
@@ -572,13 +585,20 @@ class GroupService {
     Query<Map<String, dynamic>> query,
   ) async {
     while (true) {
-      final snapshot = await query.limit(_deleteBatchSize).get();
+      final snapshot = await _withTimeout(
+        query.limit(_deleteBatchSize).get(),
+        duration: _firestoreReachabilityTimeout,
+        action: 'loading group records for deletion',
+      );
       if (snapshot.docs.isEmpty) break;
       final batch = firestore.batch();
       for (final doc in snapshot.docs) {
         batch.delete(doc.reference);
       }
-      await batch.commit();
+      await _withTimeout(
+        batch.commit(),
+        action: 'deleting group records',
+      );
       if (snapshot.docs.length < _deleteBatchSize) break;
     }
   }
@@ -603,7 +623,11 @@ class GroupService {
     final firestore = _firestore;
     if (firestore != null) {
       final groupRef = firestore.collection('groups').doc(cleanGroupId);
-      final groupDoc = await groupRef.get();
+      final groupDoc = await _withTimeout(
+        groupRef.get(),
+        duration: _firestoreReachabilityTimeout,
+        action: 'checking group for deletion',
+      );
       if (!groupDoc.exists) {
         // Already deleted (safe idempotent retry)
         return;
@@ -631,7 +655,10 @@ class GroupService {
       );
 
       // 2. Delete the group document last, only after related records succeeded
-      await groupRef.delete();
+      await _withTimeout(
+        groupRef.delete(),
+        action: 'deleting group',
+      );
       return;
     }
 
@@ -681,11 +708,14 @@ class GroupService {
     final firestore = _firestore;
     final token = _generateToken();
     if (firestore != null) {
-      await firestore.collection('invitations').doc(token).set({
-        'groupId': groupId,
-        'creatorId': creatorId,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
+      await _withTimeout(
+        firestore.collection('invitations').doc(token).set({
+          'groupId': groupId,
+          'creatorId': creatorId,
+          'createdAt': FieldValue.serverTimestamp(),
+        }),
+        action: 'creating invitation',
+      );
     } else {
       final idx = _inMemoryGroups.indexWhere((g) => g.id == groupId);
       if (idx == -1) {
@@ -714,7 +744,11 @@ class GroupService {
     final firestore = _firestore;
     if (firestore != null) {
       final invRef = firestore.collection('invitations').doc(token);
-      final invDoc = await invRef.get();
+      final invDoc = await _withTimeout(
+        invRef.get(),
+        duration: _firestoreReachabilityTimeout,
+        action: 'checking invitation',
+      );
       if (!invDoc.exists) throw Exception('Invalid invitation');
       final groupId = invDoc.data()?['groupId'] as String?;
       if (groupId == null) throw Exception('Malformed invitation');
@@ -742,7 +776,10 @@ class GroupService {
         'createdAt': FieldValue.serverTimestamp(),
       });
       batch.delete(invRef);
-      await batch.commit();
+      await _withTimeout(
+        batch.commit(),
+        action: 'joining group',
+      );
     } else {
       final inv = _inMemoryInvitations[token];
       if (inv == null) throw Exception('Invalid invitation');
@@ -793,7 +830,10 @@ class GroupService {
     }
     final firestore = _firestore;
     if (firestore != null) {
-      await firestore.collection('invitations').doc(token).delete();
+      await _withTimeout(
+        firestore.collection('invitations').doc(token).delete(),
+        action: 'revoking invitation',
+      );
     } else {
       final inv = _inMemoryInvitations[token];
       if (inv == null) throw Exception('Invalid invitation');
@@ -906,7 +946,10 @@ class GroupService {
         'note': ?cleanNote,
         'createdAt': FieldValue.serverTimestamp(),
       });
-      await batch.commit();
+      await _withTimeout(
+        batch.commit(),
+        action: 'saving debt',
+      );
 
       return Debt(
         id: docRef.id,
@@ -962,6 +1005,20 @@ class GroupService {
 
   static const Duration _firestoreReachabilityTimeout = Duration(seconds: 10);
   static const Duration _firestoreWriteTimeout = Duration(seconds: 12);
+
+  Future<T> _withTimeout<T>(
+    Future<T> future, {
+    Duration duration = _firestoreWriteTimeout,
+    required String action,
+  }) async {
+    try {
+      return await future.timeout(duration);
+    } on TimeoutException {
+      throw Exception(
+        'Timed out while $action. Check your internet connection and try again.',
+      );
+    }
+  }
 
   /// Formats a [FirebaseException] into a specific user-facing message that
   /// preserves the Firestore error code and original server/SDK reason instead
@@ -1456,7 +1513,10 @@ class GroupService {
         'note': ?cleanNote,
         'createdAt': FieldValue.serverTimestamp(),
       });
-      await batch.commit();
+      await _withTimeout(
+        batch.commit(),
+        action: 'sending payment request',
+      );
 
       return Payment(
         id: docRef.id,
@@ -1532,41 +1592,44 @@ class GroupService {
             ),
           );
 
-      await firestore.runTransaction((transaction) async {
-        final paymentSnap = await transaction.get(paymentRef);
-        if (!paymentSnap.exists || paymentSnap.data() == null) {
-          throw Exception('Payment not found');
-        }
-        final existing = Payment.fromMap(paymentSnap.id, paymentSnap.data()!);
-        if (!existing.isPending) {
-          throw Exception('Only pending payments can be confirmed');
-        }
-        if (existing.recipientId != userId) {
-          throw Exception('Only the named recipient can confirm this payment');
-        }
-        final cleanNote =
-            (existing.note != null && existing.note!.trim().isNotEmpty)
-                ? existing.note!.trim()
-                : null;
+      await _withTimeout(
+        firestore.runTransaction((transaction) async {
+          final paymentSnap = await transaction.get(paymentRef);
+          if (!paymentSnap.exists || paymentSnap.data() == null) {
+            throw Exception('Payment not found');
+          }
+          final existing = Payment.fromMap(paymentSnap.id, paymentSnap.data()!);
+          if (!existing.isPending) {
+            throw Exception('Only pending payments can be confirmed');
+          }
+          if (existing.recipientId != userId) {
+            throw Exception('Only the named recipient can confirm this payment');
+          }
+          final cleanNote =
+              (existing.note != null && existing.note!.trim().isNotEmpty)
+                  ? existing.note!.trim()
+                  : null;
 
-        transaction.update(paymentRef, {
-          'status': 'confirmed',
-          'confirmedBy': userId,
-          'confirmedAt': FieldValue.serverTimestamp(),
-        });
-        transaction.set(activityRef, {
-          'groupId': groupId,
-          'type': GroupActivityType.paymentConfirmed.storageValue,
-          'actorId': userId,
-          'recordId': paymentId,
-          'targetUserId': existing.payerId,
-          'payerId': existing.payerId,
-          'recipientId': existing.recipientId,
-          'amount': existing.amount,
-          'note': ?cleanNote,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-      });
+          transaction.update(paymentRef, {
+            'status': 'confirmed',
+            'confirmedBy': userId,
+            'confirmedAt': FieldValue.serverTimestamp(),
+          });
+          transaction.set(activityRef, {
+            'groupId': groupId,
+            'type': GroupActivityType.paymentConfirmed.storageValue,
+            'actorId': userId,
+            'recordId': paymentId,
+            'targetUserId': existing.payerId,
+            'payerId': existing.payerId,
+            'recipientId': existing.recipientId,
+            'amount': existing.amount,
+            'note': ?cleanNote,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }),
+        action: 'confirming payment',
+      );
       return;
     }
 
@@ -1641,41 +1704,44 @@ class GroupService {
             ),
           );
 
-      await firestore.runTransaction((transaction) async {
-        final paymentSnap = await transaction.get(paymentRef);
-        if (!paymentSnap.exists || paymentSnap.data() == null) {
-          throw Exception('Payment not found');
-        }
-        final existing = Payment.fromMap(paymentSnap.id, paymentSnap.data()!);
-        if (!existing.isPending) {
-          throw Exception('Only pending payments can be cancelled');
-        }
-        if (existing.payerId != userId) {
-          throw Exception('Only the named payer can cancel this payment');
-        }
-        final cleanNote =
-            (existing.note != null && existing.note!.trim().isNotEmpty)
-                ? existing.note!.trim()
-                : null;
+      await _withTimeout(
+        firestore.runTransaction((transaction) async {
+          final paymentSnap = await transaction.get(paymentRef);
+          if (!paymentSnap.exists || paymentSnap.data() == null) {
+            throw Exception('Payment not found');
+          }
+          final existing = Payment.fromMap(paymentSnap.id, paymentSnap.data()!);
+          if (!existing.isPending) {
+            throw Exception('Only pending payments can be cancelled');
+          }
+          if (existing.payerId != userId) {
+            throw Exception('Only the named payer can cancel this payment');
+          }
+          final cleanNote =
+              (existing.note != null && existing.note!.trim().isNotEmpty)
+                  ? existing.note!.trim()
+                  : null;
 
-        transaction.update(paymentRef, {
-          'status': 'cancelled',
-          'cancelledBy': userId,
-          'cancelledAt': FieldValue.serverTimestamp(),
-        });
-        transaction.set(activityRef, {
-          'groupId': groupId,
-          'type': GroupActivityType.paymentCancelled.storageValue,
-          'actorId': userId,
-          'recordId': paymentId,
-          'targetUserId': existing.recipientId,
-          'payerId': existing.payerId,
-          'recipientId': existing.recipientId,
-          'amount': existing.amount,
-          'note': ?cleanNote,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-      });
+          transaction.update(paymentRef, {
+            'status': 'cancelled',
+            'cancelledBy': userId,
+            'cancelledAt': FieldValue.serverTimestamp(),
+          });
+          transaction.set(activityRef, {
+            'groupId': groupId,
+            'type': GroupActivityType.paymentCancelled.storageValue,
+            'actorId': userId,
+            'recordId': paymentId,
+            'targetUserId': existing.recipientId,
+            'payerId': existing.payerId,
+            'recipientId': existing.recipientId,
+            'amount': existing.amount,
+            'note': ?cleanNote,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        }),
+        action: 'cancelling payment',
+      );
       return;
     }
 
@@ -1782,7 +1848,11 @@ class GroupService {
     if (userId.trim().isEmpty) return const ReminderSettings();
     final firestore = _firestore;
     if (firestore != null) {
-      final doc = await firestore.collection('users').doc(userId).get();
+      final doc = await _withTimeout(
+        firestore.collection('users').doc(userId).get(),
+        duration: _firestoreReachabilityTimeout,
+        action: 'loading reminder settings',
+      );
       if (!doc.exists) return const ReminderSettings();
       return ReminderSettings.fromMap(doc.data());
     }
@@ -1821,10 +1891,13 @@ class GroupService {
 
     final firestore = _firestore;
     if (firestore != null) {
-      await firestore.collection('users').doc(userId).set(
-            settings.toMap(),
-            SetOptions(merge: true),
-          );
+      await _withTimeout(
+        firestore.collection('users').doc(userId).set(
+              settings.toMap(),
+              SetOptions(merge: true),
+            ),
+        action: 'saving reminder settings',
+      );
       return;
     }
 
@@ -1837,10 +1910,14 @@ class GroupService {
     if (userId.trim().isEmpty) return const [];
     final firestore = _firestore;
     if (firestore != null) {
-      final snapshot = await firestore
-          .collection('groups')
-          .where('memberIds', arrayContains: userId)
-          .get();
+      final snapshot = await _withTimeout(
+        firestore
+            .collection('groups')
+            .where('memberIds', arrayContains: userId)
+            .get(),
+        duration: _firestoreReachabilityTimeout,
+        action: 'loading groups',
+      );
       return snapshot.docs
           .map((doc) => Group.fromMap(doc.id, doc.data()))
           .toList();
@@ -1854,11 +1931,15 @@ class GroupService {
     if (groupId.trim().isEmpty) return const [];
     final firestore = _firestore;
     if (firestore != null) {
-      final snapshot = await firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('debts')
-          .get();
+      final snapshot = await _withTimeout(
+        firestore
+            .collection('groups')
+            .doc(groupId)
+            .collection('debts')
+            .get(),
+        duration: _firestoreReachabilityTimeout,
+        action: 'loading debts',
+      );
       return snapshot.docs
           .map((doc) => Debt.fromMap(doc.id, doc.data()))
           .toList();
@@ -1870,11 +1951,15 @@ class GroupService {
     if (groupId.trim().isEmpty) return const [];
     final firestore = _firestore;
     if (firestore != null) {
-      final snapshot = await firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('payments')
-          .get();
+      final snapshot = await _withTimeout(
+        firestore
+            .collection('groups')
+            .doc(groupId)
+            .collection('payments')
+            .get(),
+        duration: _firestoreReachabilityTimeout,
+        action: 'loading payments',
+      );
       return snapshot.docs
           .map((doc) => Payment.fromMap(doc.id, doc.data()))
           .toList();
@@ -1939,11 +2024,15 @@ class GroupService {
     if (groupId.trim().isEmpty) return const [];
     final firestore = _firestore;
     if (firestore != null) {
-      final snapshot = await firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('expenses')
-          .get();
+      final snapshot = await _withTimeout(
+        firestore
+            .collection('groups')
+            .doc(groupId)
+            .collection('expenses')
+            .get(),
+        duration: _firestoreReachabilityTimeout,
+        action: 'loading trip expenses',
+      );
       return snapshot.docs
           .map((doc) => TripExpense.fromMap(doc.id, doc.data()))
           .toList();
@@ -2024,7 +2113,10 @@ class GroupService {
         'note': ?cleanNote,
         'createdAt': FieldValue.serverTimestamp(),
       });
-      await batch.commit();
+      await _withTimeout(
+        batch.commit(),
+        action: 'saving expense',
+      );
 
       return TripExpense(
         id: docRef.id,
@@ -2164,11 +2256,15 @@ class GroupService {
     if (groupId.trim().isEmpty) return const [];
     final firestore = _firestore;
     if (firestore != null) {
-      final snapshot = await firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('activities')
-          .get();
+      final snapshot = await _withTimeout(
+        firestore
+            .collection('groups')
+            .doc(groupId)
+            .collection('activities')
+            .get(),
+        duration: _firestoreReachabilityTimeout,
+        action: 'loading group activity',
+      );
       final activities = <GroupActivity>[];
       for (final doc in snapshot.docs) {
         final item = GroupActivity.fromMap(doc.id, doc.data());

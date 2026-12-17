@@ -200,18 +200,20 @@ class ReminderService {
     required ReminderSettings settings,
     String? currency,
     bool requestPermissionIfNeeded = false,
+    Map<String, double>? precomputedBalances,
   }) async {
     if (userId.trim().isEmpty || userId == 'guest_user') {
       return true;
     }
 
     final notifId = notificationIdForGroup(group.id);
-    final balances = Debt.calculateBalances(
-      group.memberIds,
-      debts,
-      payments: payments,
-      expenses: expenses,
-    );
+    final balances = precomputedBalances ??
+        Debt.calculateBalances(
+          group.memberIds,
+          debts,
+          payments: payments,
+          expenses: expenses,
+        );
     final balance = balances[userId] ?? 0.0;
     final owedAmount = balance < -0.005 ? -balance : 0.0;
 
@@ -282,21 +284,44 @@ class ReminderService {
 
       final groups = await groupService.fetchGroupsOnce(userId);
       var permissionOk = true;
-      for (final group in groups) {
-        final debts = await groupService.fetchDebtsOnce(group.id);
-        final payments = await groupService.fetchPaymentsOnce(group.id);
-        final expenses = await groupService.fetchExpensesOnce(group.id);
-        final ok = await refreshForGroup(
-          group: group,
-          userId: userId,
-          debts: debts,
-          payments: payments,
-          expenses: expenses,
-          settings: settings,
-          currency: group.effectiveCurrency,
-          requestPermissionIfNeeded: requestPermissionIfNeeded,
-        );
-        if (!ok) permissionOk = false;
+      const batchSize = 4;
+      for (int i = 0; i < groups.length; i += batchSize) {
+        final end =
+            (i + batchSize < groups.length) ? i + batchSize : groups.length;
+        final batch = groups.sublist(i, end);
+        final fetchedBatch = await Future.wait([
+          for (final group in batch)
+            () async {
+              final debtsFuture = groupService.fetchDebtsOnce(group.id);
+              final paymentsFuture = groupService.fetchPaymentsOnce(group.id);
+              final expensesFuture = group.kind == GroupKind.trip
+                  ? groupService.fetchExpensesOnce(group.id)
+                  : Future.value(const <TripExpense>[]);
+              final debts = await debtsFuture;
+              final payments = await paymentsFuture;
+              final expenses = await expensesFuture;
+              return (
+                group: group,
+                debts: debts,
+                payments: payments,
+                expenses: expenses,
+              );
+            }(),
+        ]);
+
+        for (final item in fetchedBatch) {
+          final ok = await refreshForGroup(
+            group: item.group,
+            userId: userId,
+            debts: item.debts,
+            payments: item.payments,
+            expenses: item.expenses,
+            settings: settings,
+            currency: item.group.effectiveCurrency,
+            requestPermissionIfNeeded: requestPermissionIfNeeded,
+          );
+          if (!ok) permissionOk = false;
+        }
       }
       return permissionOk;
     } catch (e) {

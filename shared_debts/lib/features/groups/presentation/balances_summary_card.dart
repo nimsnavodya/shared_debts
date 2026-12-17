@@ -245,11 +245,13 @@ class BalancesSummarySection extends StatefulWidget {
     required this.userId,
     required this.groups,
     required this.groupService,
+    this.preferredCurrency,
   });
 
   final String userId;
   final List<Group> groups;
   final GroupService groupService;
+  final String? preferredCurrency;
 
   @override
   State<BalancesSummarySection> createState() => _BalancesSummarySectionState();
@@ -271,10 +273,16 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
   StreamSubscription<String>? _defaultCurrencySub;
   String? _defaultCurrencyValue;
   PageController? _pageControllerInstance;
-  int? _currentPageValue;
+  final ValueNotifier<int> _currentPageNotifier = ValueNotifier<int>(0);
+  List<CurrencyBalanceSummary> _cachedCharts = const [];
+  bool _chartsDirty = true;
+  bool _wasLoadingInitial = true;
 
-  String get _defaultCurrency => _defaultCurrencyValue ?? defaultCurrency;
-  int get _currentPage => _currentPageValue ?? 0;
+  String get _defaultCurrency =>
+      normalizeCurrencyCode(widget.preferredCurrency) ??
+      _defaultCurrencyValue ??
+      defaultCurrency;
+  int get _currentPage => _currentPageNotifier.value;
 
   PageController get _pageController =>
       _pageControllerInstance ??= PageController();
@@ -285,13 +293,14 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
     _pageControllerInstance = PageController();
     _subscribeDefaultCurrency();
     _syncSubscriptions();
+    _wasLoadingInitial = _isLoadingInitial;
   }
 
   @override
   void reassemble() {
     super.reassemble();
     _pageControllerInstance ??= PageController();
-    if (_defaultCurrencySub == null) {
+    if (widget.preferredCurrency == null && _defaultCurrencySub == null) {
       _subscribeDefaultCurrency();
     }
   }
@@ -299,29 +308,57 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
   @override
   void didUpdateWidget(covariant BalancesSummarySection oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.groupService != widget.groupService ||
-        oldWidget.userId != widget.userId) {
+    final serviceOrUserChanged =
+        oldWidget.groupService != widget.groupService ||
+            oldWidget.userId != widget.userId;
+    final preferredChanged =
+        oldWidget.preferredCurrency != widget.preferredCurrency;
+    final groupsChanged = !identical(oldWidget.groups, widget.groups);
+
+    if (serviceOrUserChanged) {
       _defaultCurrencySub?.cancel();
       _defaultCurrencySub = null;
-      _currentPageValue = 0;
+      _currentPageNotifier.value = 0;
       if (_pageControllerInstance?.hasClients == true) {
         _pageControllerInstance!.jumpToPage(0);
       }
       _subscribeDefaultCurrency();
       _clearAllSubscriptions();
+      _chartsDirty = true;
+    } else if (preferredChanged) {
+      if (widget.preferredCurrency != null) {
+        _defaultCurrencySub?.cancel();
+        _defaultCurrencySub = null;
+      } else if (_defaultCurrencySub == null) {
+        _subscribeDefaultCurrency();
+      }
+      _currentPageNotifier.value = 0;
+      if (_pageControllerInstance?.hasClients == true) {
+        _pageControllerInstance!.jumpToPage(0);
+      }
+      _chartsDirty = true;
+    } else if (groupsChanged) {
+      _chartsDirty = true;
     }
+
     _syncSubscriptions();
+    _wasLoadingInitial = _isLoadingInitial;
   }
 
   @override
   void dispose() {
     _defaultCurrencySub?.cancel();
     _pageControllerInstance?.dispose();
+    _currentPageNotifier.dispose();
     _clearAllSubscriptions();
     super.dispose();
   }
 
   void _subscribeDefaultCurrency() {
+    if (widget.preferredCurrency != null) {
+      _defaultCurrencyValue = normalizeCurrencyCode(widget.preferredCurrency);
+      return;
+    }
     _defaultCurrencyValue = widget.groupService.getInitialDefaultCurrency(
       widget.userId,
     );
@@ -334,7 +371,8 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
         if (normalized == _defaultCurrency) return;
         setState(() {
           _defaultCurrencyValue = normalized;
-          _currentPageValue = 0;
+          _chartsDirty = true;
+          _currentPageNotifier.value = 0;
         });
         if (_pageControllerInstance?.hasClients == true) {
           _pageControllerInstance!.jumpToPage(0);
@@ -365,6 +403,15 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
     _expensesLoaded.clear();
   }
 
+  void _onGroupStreamUpdate() {
+    _chartsDirty = true;
+    final loadingNow = _isLoadingInitial;
+    if (!loadingNow || loadingNow != _wasLoadingInitial) {
+      _wasLoadingInitial = loadingNow;
+      setState(() {});
+    }
+  }
+
   void _syncSubscriptions() {
     final activeIds = widget.groups.map((g) => g.id).toSet();
 
@@ -380,6 +427,7 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
         _debtsLoaded.remove(id);
         _paymentsLoaded.remove(id);
         _expensesLoaded.remove(id);
+        _chartsDirty = true;
       }
     }
 
@@ -392,20 +440,19 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
         if (initialDebts != null) {
           _debtsByGroup[id] = initialDebts;
           _debtsLoaded.add(id);
+          _chartsDirty = true;
         }
         _debtSubs[id] = widget.groupService.streamDebts(id).listen(
           (debts) {
             if (!mounted) return;
-            setState(() {
-              _debtsByGroup[id] = debts;
-              _debtsLoaded.add(id);
-            });
+            _debtsByGroup[id] = debts;
+            _debtsLoaded.add(id);
+            _onGroupStreamUpdate();
           },
           onError: (_) {
             if (!mounted) return;
-            setState(() {
-              _debtsLoaded.add(id);
-            });
+            _debtsLoaded.add(id);
+            _onGroupStreamUpdate();
           },
         );
       }
@@ -415,20 +462,19 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
         if (initialPayments != null) {
           _paymentsByGroup[id] = initialPayments;
           _paymentsLoaded.add(id);
+          _chartsDirty = true;
         }
         _paymentSubs[id] = widget.groupService.streamPayments(id).listen(
           (payments) {
             if (!mounted) return;
-            setState(() {
-              _paymentsByGroup[id] = payments;
-              _paymentsLoaded.add(id);
-            });
+            _paymentsByGroup[id] = payments;
+            _paymentsLoaded.add(id);
+            _onGroupStreamUpdate();
           },
           onError: (_) {
             if (!mounted) return;
-            setState(() {
-              _paymentsLoaded.add(id);
-            });
+            _paymentsLoaded.add(id);
+            _onGroupStreamUpdate();
           },
         );
       }
@@ -439,20 +485,19 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
           if (initialExpenses != null) {
             _expensesByGroup[id] = initialExpenses;
             _expensesLoaded.add(id);
+            _chartsDirty = true;
           }
           _expenseSubs[id] = widget.groupService.streamExpenses(id).listen(
             (expenses) {
               if (!mounted) return;
-              setState(() {
-                _expensesByGroup[id] = expenses;
-                _expensesLoaded.add(id);
-              });
+              _expensesByGroup[id] = expenses;
+              _expensesLoaded.add(id);
+              _onGroupStreamUpdate();
             },
             onError: (_) {
               if (!mounted) return;
-              setState(() {
-                _expensesLoaded.add(id);
-              });
+              _expensesLoaded.add(id);
+              _onGroupStreamUpdate();
             },
           );
         }
@@ -462,6 +507,24 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
         _expensesLoaded.add(id);
       }
     }
+  }
+
+  List<CurrencyBalanceSummary> _getCharts() {
+    if (_chartsDirty && !_isLoadingInitial) {
+      final summaries = calculateCurrencyBalanceSummaries(
+        userId: widget.userId,
+        groups: widget.groups,
+        debtsByGroup: _debtsByGroup,
+        paymentsByGroup: _paymentsByGroup,
+        expensesByGroup: _expensesByGroup,
+      );
+      _cachedCharts = orderBalanceSummariesForDisplay(
+        summaries,
+        preferredCurrency: _defaultCurrency,
+      );
+      _chartsDirty = false;
+    }
+    return _cachedCharts;
   }
 
   bool get _isLoadingInitial {
@@ -480,20 +543,11 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
 
   @override
   Widget build(BuildContext context) {
-    if (_defaultCurrencySub == null) {
+    if (widget.preferredCurrency == null && _defaultCurrencySub == null) {
       _subscribeDefaultCurrency();
     }
-    final summaries = calculateCurrencyBalanceSummaries(
-      userId: widget.userId,
-      groups: widget.groups,
-      debtsByGroup: _debtsByGroup,
-      paymentsByGroup: _paymentsByGroup,
-      expensesByGroup: _expensesByGroup,
-    );
-    final charts = orderBalanceSummariesForDisplay(
-      summaries,
-      preferredCurrency: _defaultCurrency,
-    );
+    final isLoadingInitial = _isLoadingInitial;
+    final charts = isLoadingInitial ? const <CurrencyBalanceSummary>[] : _getCharts();
     final activeIndex =
         charts.isEmpty ? 0 : _currentPage.clamp(0, charts.length - 1);
 
@@ -504,7 +558,7 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (activeIndex != _currentPage) {
-          setState(() => _currentPageValue = activeIndex);
+          _currentPageNotifier.value = activeIndex;
         }
         if (_pageController.hasClients &&
             (_pageController.page?.round() ?? 0) != activeIndex) {
@@ -534,7 +588,7 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
           decoration: AppColors.cardDecoration(radius: 18),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
           child: () {
-            if (_isLoadingInitial) {
+            if (isLoadingInitial) {
               return const Padding(
                 padding: EdgeInsets.symmetric(vertical: 4),
                 child: Row(
@@ -579,8 +633,8 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
                     controller: _pageController,
                     itemCount: charts.length,
                     onPageChanged: (index) {
-                      if (_currentPage != index) {
-                        setState(() => _currentPageValue = index);
+                      if (_currentPageNotifier.value != index) {
+                        _currentPageNotifier.value = index;
                       }
                     },
                     itemBuilder: (context, index) => _CurrencyPieChartPage(
@@ -592,48 +646,54 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
                 ),
                 if (charts.length > 1) ...[
                   const SizedBox(height: 10),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      for (int i = 0; i < charts.length; i++)
-                        Semantics(
-                          button: true,
-                          selected: i == activeIndex,
-                          label:
-                              'Show ${charts[i].currency} balance chart, ${i + 1} of ${charts.length}',
-                          excludeSemantics: true,
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () {
-                              if (_pageController.hasClients) {
-                                _pageController.animateToPage(
-                                  i,
-                                  duration: const Duration(milliseconds: 220),
-                                  curve: Curves.easeOutCubic,
-                                );
-                              }
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
-                                vertical: 4,
-                              ),
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 200),
-                                curve: Curves.easeOutCubic,
-                                width: i == activeIndex ? 18 : 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  color: i == activeIndex
-                                      ? AppColors.ink
-                                      : AppColors.border,
-                                  borderRadius: BorderRadius.circular(999),
+                  ValueListenableBuilder<int>(
+                    valueListenable: _currentPageNotifier,
+                    builder: (context, currentPage, _) {
+                      final selectedIndex = currentPage.clamp(0, charts.length - 1);
+                      return Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          for (int i = 0; i < charts.length; i++)
+                            Semantics(
+                              button: true,
+                              selected: i == selectedIndex,
+                              label:
+                                  'Show ${charts[i].currency} balance chart, ${i + 1} of ${charts.length}',
+                              excludeSemantics: true,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () {
+                                  if (_pageController.hasClients) {
+                                    _pageController.animateToPage(
+                                      i,
+                                      duration: const Duration(milliseconds: 220),
+                                      curve: Curves.easeOutCubic,
+                                    );
+                                  }
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 4,
+                                  ),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 200),
+                                    curve: Curves.easeOutCubic,
+                                    width: i == selectedIndex ? 18 : 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      color: i == selectedIndex
+                                          ? AppColors.ink
+                                          : AppColors.border,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ),
-                    ],
+                        ],
+                      );
+                    },
                   ),
                 ],
               ],
@@ -705,13 +765,15 @@ class _CurrencyPieChartPage extends StatelessWidget {
               excludeSemantics: true,
               label:
                   '${summary.currency} balance chart: You need to pay $youPayAmount, You will receive $receiveAmount',
-              child: SizedBox(
-                width: 88,
-                height: 88,
-                child: CustomPaint(
-                  painter: BalancePieChartPainter(
-                    payFraction: summary.paySliceFraction,
-                    receiveFraction: summary.receiveSliceFraction,
+              child: RepaintBoundary(
+                child: SizedBox(
+                  width: 88,
+                  height: 88,
+                  child: CustomPaint(
+                    painter: BalancePieChartPainter(
+                      payFraction: summary.paySliceFraction,
+                      receiveFraction: summary.receiveSliceFraction,
+                    ),
                   ),
                 ),
               ),

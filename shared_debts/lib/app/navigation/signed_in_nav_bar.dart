@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
@@ -91,9 +93,76 @@ class SignedInNavBar extends StatefulWidget {
 
 class _SignedInNavBarState extends State<SignedInNavBar> {
   AppBottomNavTab? _overlayTab;
+  StreamSubscription<List<DebtOffsetRequest>>? _offsetSub;
+  late final ValueNotifier<List<DebtOffsetRequest>> _offsetRequestsNotifier;
+  String? _subscribedUserId;
+  GroupService? _subscribedGroupService;
+  bool _syncScheduled = false;
 
   AppBottomNavTab get _displayedTab => _overlayTab ?? widget.currentTab;
   User? get _currentUser => widget.authService.currentUser;
+
+  @override
+  void initState() {
+    super.initState();
+    final effectiveUserId = _currentUser?.uid ?? 'guest_user';
+    _offsetRequestsNotifier = ValueNotifier<List<DebtOffsetRequest>>(
+      widget.groupService.getInitialDebtOffsetRequests(effectiveUserId) ??
+          const [],
+    );
+    _syncOffsetSubscription();
+  }
+
+  @override
+  void didUpdateWidget(covariant SignedInNavBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final effectiveUserId = _currentUser?.uid ?? 'guest_user';
+    if (_subscribedUserId != effectiveUserId ||
+        _subscribedGroupService != widget.groupService) {
+      _syncOffsetSubscription(seedFromService: false);
+      final initial =
+          widget.groupService.getInitialDebtOffsetRequests(effectiveUserId);
+      if (initial != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _offsetRequestsNotifier.value = initial;
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _offsetSub?.cancel();
+    _offsetRequestsNotifier.dispose();
+    super.dispose();
+  }
+
+  void _syncOffsetSubscription({bool seedFromService = true}) {
+    final effectiveUserId = _currentUser?.uid ?? 'guest_user';
+    if (_offsetSub != null &&
+        _subscribedUserId == effectiveUserId &&
+        _subscribedGroupService == widget.groupService) {
+      return;
+    }
+    _offsetSub?.cancel();
+    _subscribedUserId = effectiveUserId;
+    _subscribedGroupService = widget.groupService;
+    if (seedFromService) {
+      _offsetRequestsNotifier.value =
+          widget.groupService.getInitialDebtOffsetRequests(effectiveUserId) ??
+              const [];
+    }
+    _offsetSub = widget.groupService
+        .streamDebtOffsetRequests(effectiveUserId)
+        .listen(
+      (requests) {
+        if (!mounted) return;
+        _offsetRequestsNotifier.value = requests;
+      },
+      onError: (_) {},
+    );
+  }
 
   Future<void> _openReminderSettings() async {
     final userId = _currentUser?.uid;
@@ -323,11 +392,9 @@ class _SignedInNavBarState extends State<SignedInNavBar> {
       showDragHandle: true,
       useSafeArea: true,
       builder: (sheetCtx) {
-        return StreamBuilder<List<DebtOffsetRequest>>(
-          initialData: widget.groupService.getInitialDebtOffsetRequests(userId),
-          stream: widget.groupService.streamDebtOffsetRequests(userId),
-          builder: (context, reqSnapshot) {
-            final allRequests = reqSnapshot.data ?? const <DebtOffsetRequest>[];
+        return ValueListenableBuilder<List<DebtOffsetRequest>>(
+          valueListenable: _offsetRequestsNotifier,
+          builder: (context, allRequests, _) {
             final incoming = allRequests
                 .where((r) => r.isIncomingPendingFor(userId))
                 .toList();
@@ -587,13 +654,22 @@ class _SignedInNavBarState extends State<SignedInNavBar> {
   @override
   Widget build(BuildContext context) {
     final effectiveUserId = _currentUser?.uid ?? 'guest_user';
+    if ((_subscribedUserId != effectiveUserId ||
+            _subscribedGroupService != widget.groupService) &&
+        !_syncScheduled) {
+      _syncScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _syncScheduled = false;
+        if (mounted) {
+          _syncOffsetSubscription();
+        }
+      });
+    }
 
-    return StreamBuilder<List<DebtOffsetRequest>>(
-      initialData:
-          widget.groupService.getInitialDebtOffsetRequests(effectiveUserId),
-      stream: widget.groupService.streamDebtOffsetRequests(effectiveUserId),
-      builder: (context, offsetSnap) {
-        final pendingIncomingCount = (offsetSnap.data ?? const [])
+    return ValueListenableBuilder<List<DebtOffsetRequest>>(
+      valueListenable: _offsetRequestsNotifier,
+      builder: (context, requests, _) {
+        final pendingIncomingCount = requests
             .where((r) => r.isIncomingPendingFor(effectiveUserId))
             .length;
         return AppBottomNavBar(
