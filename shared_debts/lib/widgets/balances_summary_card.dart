@@ -273,16 +273,31 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
   final Map<String, StreamSubscription<List<TripExpense>>> _expenseSubs = {};
 
   StreamSubscription<String>? _defaultCurrencySub;
-  String _defaultCurrency = defaultCurrency;
-  late final PageController _pageController;
-  int _currentPage = 0;
+  String? _defaultCurrencyValue;
+  PageController? _pageControllerInstance;
+  int? _currentPageValue;
+
+  String get _defaultCurrency => _defaultCurrencyValue ?? defaultCurrency;
+  int get _currentPage => _currentPageValue ?? 0;
+
+  PageController get _pageController =>
+      _pageControllerInstance ??= PageController();
 
   @override
   void initState() {
     super.initState();
-    _pageController = PageController();
+    _pageControllerInstance = PageController();
     _subscribeDefaultCurrency();
     _syncSubscriptions();
+  }
+
+  @override
+  void reassemble() {
+    super.reassemble();
+    _pageControllerInstance ??= PageController();
+    if (_defaultCurrencySub == null) {
+      _subscribeDefaultCurrency();
+    }
   }
 
   @override
@@ -292,9 +307,9 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
         oldWidget.userId != widget.userId) {
       _defaultCurrencySub?.cancel();
       _defaultCurrencySub = null;
-      _currentPage = 0;
-      if (_pageController.hasClients) {
-        _pageController.jumpToPage(0);
+      _currentPageValue = 0;
+      if (_pageControllerInstance?.hasClients == true) {
+        _pageControllerInstance!.jumpToPage(0);
       }
       _subscribeDefaultCurrency();
       _clearAllSubscriptions();
@@ -305,13 +320,13 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
   @override
   void dispose() {
     _defaultCurrencySub?.cancel();
-    _pageController.dispose();
+    _pageControllerInstance?.dispose();
     _clearAllSubscriptions();
     super.dispose();
   }
 
   void _subscribeDefaultCurrency() {
-    _defaultCurrency = widget.groupService.getInitialDefaultCurrency(
+    _defaultCurrencyValue = widget.groupService.getInitialDefaultCurrency(
       widget.userId,
     );
     _defaultCurrencySub =
@@ -322,11 +337,11 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
             normalizeCurrencyCode(currency) ?? defaultCurrency;
         if (normalized == _defaultCurrency) return;
         setState(() {
-          _defaultCurrency = normalized;
-          _currentPage = 0;
+          _defaultCurrencyValue = normalized;
+          _currentPageValue = 0;
         });
-        if (_pageController.hasClients) {
-          _pageController.jumpToPage(0);
+        if (_pageControllerInstance?.hasClients == true) {
+          _pageControllerInstance!.jumpToPage(0);
         }
       },
       onError: (_) {},
@@ -469,6 +484,9 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
 
   @override
   Widget build(BuildContext context) {
+    if (_defaultCurrencySub == null) {
+      _subscribeDefaultCurrency();
+    }
     final summaries = calculateCurrencyBalanceSummaries(
       userId: widget.userId,
       groups: widget.groups,
@@ -490,7 +508,7 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (activeIndex != _currentPage) {
-          setState(() => _currentPage = activeIndex);
+          setState(() => _currentPageValue = activeIndex);
         }
         if (_pageController.hasClients &&
             (_pageController.page?.round() ?? 0) != activeIndex) {
@@ -566,7 +584,7 @@ class _BalancesSummarySectionState extends State<BalancesSummarySection> {
                     itemCount: charts.length,
                     onPageChanged: (index) {
                       if (_currentPage != index) {
-                        setState(() => _currentPage = index);
+                        setState(() => _currentPageValue = index);
                       }
                     },
                     itemBuilder: (context, index) => _CurrencyPieChartPage(
