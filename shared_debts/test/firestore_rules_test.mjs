@@ -433,12 +433,95 @@ await runTest('2. Debts + debt_added activity rules (including actorName rejecti
     'valid debt_added batch allowed'
   );
 
-  // Debts cannot be updated or deleted
+  // Debts cannot be updated or deleted by non-creators
   assertDenied(
     await commit('bob', [updateWrite('groups/g1/debts/d1', { amount: num(1) }, ['amount'])]),
     'debt update denied'
   );
   assertDenied(await deleteDoc('bob', 'groups/g1/debts/d1'), 'debt delete denied');
+
+  // Trip group Add debt reproduction: Ahas paid LKR 10,000, signed-in member Bob pays back (deterministic submissionId)
+  await commit(null, [
+    setWrite('groups/trip_g1', {
+      name: str('Galle 2026'),
+      kind: str('trip'),
+      creatorId: str('ahas'),
+      memberIds: arr([str('ahas'), str('bob'), str('carol')]),
+      memberNames: map({ ahas: str('Ahas'), bob: str('Bob'), carol: str('Carol') }),
+      currency: str('LKR'),
+    }),
+  ], { admin: true });
+
+  assertOk(
+    await commit('bob', [
+      setWrite('groups/trip_g1/debts/d_trip_sub_0', {
+        groupId: str('trip_g1'),
+        debtorId: str('bob'),
+        creditorId: str('ahas'),
+        amount: num(10000),
+        creatorId: str('bob'),
+        status: str('open'),
+      }, ['createdAt']),
+      setWrite('groups/trip_g1/activities/debt_added_d_trip_sub_0', {
+        groupId: str('trip_g1'),
+        type: str('debt_added'),
+        actorId: str('bob'),
+        recordId: str('d_trip_sub_0'),
+        targetUserId: str('ahas'),
+        debtorId: str('bob'),
+        creditorId: str('ahas'),
+        amount: num(10000),
+      }, ['createdAt']),
+    ]),
+    'trip group debt_added batch (Ahas paid 10000, Bob pays back) allowed'
+  );
+
+  // Multi-debtor split batch in Trip group (Ahas paid 900, Bob & Carol pay back 450 each)
+  assertOk(
+    await commit('ahas', [
+      setWrite('groups/trip_g1/debts/d_split_0', {
+        groupId: str('trip_g1'),
+        debtorId: str('bob'),
+        creditorId: str('ahas'),
+        amount: num(450),
+        note: str('Dinner'),
+        creatorId: str('ahas'),
+        status: str('open'),
+      }, ['createdAt']),
+      setWrite('groups/trip_g1/activities/debt_added_d_split_0', {
+        groupId: str('trip_g1'),
+        type: str('debt_added'),
+        actorId: str('ahas'),
+        recordId: str('d_split_0'),
+        targetUserId: str('bob'),
+        debtorId: str('bob'),
+        creditorId: str('ahas'),
+        amount: num(450),
+        note: str('Dinner'),
+      }, ['createdAt']),
+      setWrite('groups/trip_g1/debts/d_split_1', {
+        groupId: str('trip_g1'),
+        debtorId: str('carol'),
+        creditorId: str('ahas'),
+        amount: num(450),
+        note: str('Dinner'),
+        creatorId: str('ahas'),
+        status: str('open'),
+      }, ['createdAt']),
+      setWrite('groups/trip_g1/activities/debt_added_d_split_1', {
+        groupId: str('trip_g1'),
+        type: str('debt_added'),
+        actorId: str('ahas'),
+        recordId: str('d_split_1'),
+        targetUserId: str('carol'),
+        debtorId: str('carol'),
+        creditorId: str('ahas'),
+        amount: num(450),
+        note: str('Dinner'),
+      }, ['createdAt']),
+    ]),
+    'trip group multi-debtor split batch allowed'
+  );
 
   // Mismatched amount in batch -> DENY
   assertDenied(
@@ -1175,6 +1258,282 @@ await runTest('7. Creator-only permanent group deletion (subcollections, invitat
   // Other group g2 remains completely untouched
   assertOk(await getDoc('bob', 'groups/g2'), 'g2 remains untouched');
   assertOk(await getDoc('bob', 'groups/g2/debts/d2'), 'g2 debt remains untouched');
+});
+
+await runTest('8. Circular debtOffsets + atomic debt offset updates + debt_offset activities', async () => {
+  await commit(null, [
+    setWrite('groups/g1', {
+      name: str('Trip'),
+      kind: str('trip'),
+      creatorId: str('alice'),
+      memberIds: arr([str('alice'), str('bob'), str('carol')]),
+      currency: str('LKR'),
+    }),
+    setWrite('groups/g2', {
+      name: str('House'),
+      kind: str('shared'),
+      creatorId: str('bob'),
+      memberIds: arr([str('alice'), str('bob'), str('carol')]),
+      currency: str('LKR'),
+    }),
+    setWrite('groups/g_private', {
+      name: str('Secret'),
+      kind: str('shared'),
+      creatorId: str('alice'),
+      memberIds: arr([str('alice'), str('bob')]),
+      currency: str('LKR'),
+    }),
+    setWrite('groups/g1/debts/d_ab', {
+      groupId: str('g1'),
+      debtorId: str('alice'),
+      creditorId: str('bob'),
+      amount: num(100),
+      creatorId: str('alice'),
+      status: str('open'),
+    }),
+    setWrite('groups/g2/debts/d_bc', {
+      groupId: str('g2'),
+      debtorId: str('bob'),
+      creditorId: str('carol'),
+      amount: num(80),
+      creatorId: str('bob'),
+      status: str('open'),
+    }),
+    setWrite('groups/g1/debts/d_ca', {
+      groupId: str('g1'),
+      debtorId: str('carol'),
+      creditorId: str('alice'),
+      amount: num(70),
+      creatorId: str('carol'),
+      status: str('open'),
+    }),
+  ], { admin: true });
+
+  const baseAllocations = arr([
+    map({
+      groupId: str('g1'),
+      groupName: str('Trip'),
+      debtId: str('d_ab'),
+      debtorId: str('alice'),
+      creditorId: str('bob'),
+      originalDebtAmount: num(100),
+      expectedRemainingAmount: num(100),
+      expectedPriorOffsetAmount: num(0),
+      offsetAmount: num(70),
+      settlesDebtFully: boolVal(false),
+    }),
+    map({
+      groupId: str('g2'),
+      groupName: str('House'),
+      debtId: str('d_bc'),
+      debtorId: str('bob'),
+      creditorId: str('carol'),
+      originalDebtAmount: num(80),
+      expectedRemainingAmount: num(80),
+      expectedPriorOffsetAmount: num(0),
+      offsetAmount: num(70),
+      settlesDebtFully: boolVal(false),
+    }),
+    map({
+      groupId: str('g1'),
+      groupName: str('Trip'),
+      debtId: str('d_ca'),
+      debtorId: str('carol'),
+      creditorId: str('alice'),
+      originalDebtAmount: num(70),
+      expectedRemainingAmount: num(70),
+      expectedPriorOffsetAmount: num(0),
+      offsetAmount: num(70),
+      settlesDebtFully: boolVal(true),
+    }),
+  ]);
+
+  // Requester alice CANNOT pre-approve bob on create -> DENY
+  assertDenied(
+    await commit('alice', [
+      setWrite('debtOffsets/bad_preapprove', {
+        currency: str('LKR'),
+        offsetAmount: num(70),
+        requesterId: str('alice'),
+        participantIds: arr([str('alice'), str('bob'), str('carol')]),
+        participantNames: map({ alice: str('Alice'), bob: str('Bob'), carol: str('Carol') }),
+        groupIds: arr([str('g1'), str('g2')]),
+        groupNames: map({ g1: str('Trip'), g2: str('House') }),
+        allocations: baseAllocations,
+        affectedDebtKeys: arr([str('g1/d_ab'), str('g2/d_bc'), str('g1/d_ca')]),
+        approvals: map({ alice: str('accepted'), bob: str('accepted'), carol: str('pending') }),
+        status: str('pending'),
+      }, ['createdAt', 'updatedAt']),
+    ]),
+    'requester cannot pre-approve bob'
+  );
+
+  // Requester alice CANNOT include g_private where carol is not a member -> DENY
+  assertDenied(
+    await commit('alice', [
+      setWrite('debtOffsets/bad_group', {
+        currency: str('LKR'),
+        offsetAmount: num(70),
+        requesterId: str('alice'),
+        participantIds: arr([str('alice'), str('bob'), str('carol')]),
+        participantNames: map({ alice: str('Alice'), bob: str('Bob'), carol: str('Carol') }),
+        groupIds: arr([str('g_private')]),
+        groupNames: map({ g_private: str('Secret') }),
+        allocations: baseAllocations,
+        affectedDebtKeys: arr([str('g1/d_ab'), str('g2/d_bc'), str('g1/d_ca')]),
+        approvals: map({ alice: str('accepted'), bob: str('pending'), carol: str('pending') }),
+        status: str('pending'),
+      }, ['createdAt', 'updatedAt']),
+    ]),
+    'cannot include group missing participant carol'
+  );
+
+  // Valid create by alice -> ALLOW
+  assertOk(
+    await commit('alice', [
+      setWrite('debtOffsets/off1', {
+        currency: str('LKR'),
+        offsetAmount: num(70),
+        requesterId: str('alice'),
+        participantIds: arr([str('alice'), str('bob'), str('carol')]),
+        participantNames: map({ alice: str('Alice'), bob: str('Bob'), carol: str('Carol') }),
+        groupIds: arr([str('g1'), str('g2')]),
+        groupNames: map({ g1: str('Trip'), g2: str('House') }),
+        allocations: baseAllocations,
+        affectedDebtKeys: arr([str('g1/d_ab'), str('g2/d_bc'), str('g1/d_ca')]),
+        approvals: map({ alice: str('accepted'), bob: str('pending'), carol: str('pending') }),
+        status: str('pending'),
+      }, ['createdAt', 'updatedAt']),
+    ]),
+    'alice creates valid 3-person offset request'
+  );
+
+  // Outsider cannot read offset request
+  assertDenied(await getDoc('outsider', 'debtOffsets/off1'), 'outsider cannot read offset request');
+  assertOk(await getDoc('bob', 'debtOffsets/off1'), 'participant bob reads offset request');
+
+  // Bob CANNOT approve on behalf of carol or apply while carol is still pending -> DENY
+  assertDenied(
+    await commit('bob', [
+      updateWrite(
+        'debtOffsets/off1',
+        {
+          approvals: map({ alice: str('accepted'), bob: str('accepted'), carol: str('accepted') }),
+          status: str('applied'),
+          respondedBy: str('bob'),
+        },
+        ['approvals', 'status', 'respondedBy'],
+        ['appliedAt', 'updatedAt']
+      ),
+    ]),
+    'bob cannot approve for carol'
+  );
+
+  // Debt CANNOT be updated directly outside an applied offset batch -> DENY
+  assertDenied(
+    await commit('alice', [
+      updateWrite('groups/g1/debts/d_ab', {
+        offsetAmount: num(70),
+        status: str('open'),
+        lastOffsetRequestId: str('off1'),
+      }, ['offsetAmount', 'status', 'lastOffsetRequestId']),
+    ]),
+    'debt cannot be offset without atomic applied batch'
+  );
+
+  // Bob accepts (status remains pending, debts untouched) -> ALLOW
+  assertOk(
+    await commit('bob', [
+      updateWrite(
+        'debtOffsets/off1',
+        {
+          approvals: map({ alice: str('accepted'), bob: str('accepted'), carol: str('pending') }),
+        },
+        ['approvals'],
+        ['updatedAt']
+      ),
+    ]),
+    'bob accepts offset request'
+  );
+
+  // Carol accepts & atomically updates debts across g1 & g2 + writes debt_offset activities -> ALLOW
+  assertOk(
+    await commit('carol', [
+      updateWrite(
+        'debtOffsets/off1',
+        {
+          approvals: map({ alice: str('accepted'), bob: str('accepted'), carol: str('accepted') }),
+          status: str('applied'),
+          respondedBy: str('carol'),
+        },
+        ['approvals', 'status', 'respondedBy'],
+        ['appliedAt', 'updatedAt']
+      ),
+      updateWrite(
+        'groups/g1/debts/d_ab',
+        {
+          offsetAmount: num(70),
+          status: str('open'),
+          lastOffsetRequestId: str('off1'),
+        },
+        ['offsetAmount', 'status', 'lastOffsetRequestId'],
+        ['offsetAt']
+      ),
+      updateWrite(
+        'groups/g2/debts/d_bc',
+        {
+          offsetAmount: num(70),
+          status: str('open'),
+          lastOffsetRequestId: str('off1'),
+        },
+        ['offsetAmount', 'status', 'lastOffsetRequestId'],
+        ['offsetAt']
+      ),
+      updateWrite(
+        'groups/g1/debts/d_ca',
+        {
+          offsetAmount: num(70),
+          status: str('settled_by_offset'),
+          settledBy: str('debt_offset'),
+          lastOffsetRequestId: str('off1'),
+        },
+        ['offsetAmount', 'status', 'settledBy', 'lastOffsetRequestId'],
+        ['offsetAt']
+      ),
+      setWrite('groups/g1/activities/debt_offset_off1', {
+        groupId: str('g1'),
+        type: str('debt_offset'),
+        actorId: str('carol'),
+        recordId: str('off1'),
+        amount: num(70),
+        currency: str('LKR'),
+        participantIds: arr([str('alice'), str('bob'), str('carol')]),
+        affectedGroupIds: arr([str('g1'), str('g2')]),
+        affectedGroupNames: arr([str('Trip'), str('House')]),
+      }, ['createdAt']),
+      setWrite('groups/g2/activities/debt_offset_off1', {
+        groupId: str('g2'),
+        type: str('debt_offset'),
+        actorId: str('carol'),
+        recordId: str('off1'),
+        amount: num(70),
+        currency: str('LKR'),
+        participantIds: arr([str('alice'), str('bob'), str('carol')]),
+        affectedGroupIds: arr([str('g1'), str('g2')]),
+        affectedGroupNames: arr([str('Trip'), str('House')]),
+      }, ['createdAt']),
+    ]),
+    'carol final accept atomically applies offset across g1 & g2'
+  );
+
+  // Once applied, offset request cannot be modified or deleted
+  assertDenied(
+    await commit('alice', [
+      updateWrite('debtOffsets/off1', { status: str('cancelled'), respondedBy: str('alice') }, ['status', 'respondedBy']),
+    ]),
+    'applied offset cannot be cancelled'
+  );
+  assertDenied(await deleteDoc('alice', 'debtOffsets/off1'), 'offset requests cannot be deleted');
 });
 
 console.log(`\nFirestore Rules Emulator Tests: ${passed} passed, ${failed} failed`);

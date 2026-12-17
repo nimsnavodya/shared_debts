@@ -3,15 +3,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../models/group.dart';
-import '../models/reminder_settings.dart';
 import '../services/auth_service.dart';
 import '../services/group_service.dart';
 import '../services/reminder_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/currencies.dart';
 import '../utils/formatters.dart';
+import '../widgets/app_bottom_nav_bar.dart';
 import '../widgets/balances_summary_card.dart';
-import '../widgets/currency_dialogs.dart';
+import '../widgets/signed_in_nav_bar.dart';
 import 'group_details_screen.dart';
 import 'personal_debts_screen.dart';
 
@@ -40,6 +40,17 @@ class _GroupsScreenState extends State<GroupsScreen>
   String tokenInput = '';
   // Tracks already-scheduled name backfill signatures so we only write once
   final Set<String> _syncedNameSignatures = {};
+  AppBottomNavTab _activeTab = AppBottomNavTab.groups;
+
+  void _selectRootTab(AppBottomNavTab tab) {
+    if (tab != AppBottomNavTab.groups &&
+        tab != AppBottomNavTab.personalDebts) {
+      return;
+    }
+    if (_activeTab != tab) {
+      setState(() => _activeTab = tab);
+    }
+  }
 
   @override
   void initState() {
@@ -122,81 +133,6 @@ class _GroupsScreenState extends State<GroupsScreen>
     }
   }
 
-  Future<void> _openReminderSettings() async {
-    final userId = _currentUser?.uid;
-    if (userId == null || userId.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Sign in to manage your personal reminder settings'),
-        ),
-      );
-      return;
-    }
-
-    ReminderSettings initial;
-    try {
-      initial = await _groupService.getReminderSettings(userId);
-    } catch (_) {
-      initial = const ReminderSettings();
-    }
-
-    if (!mounted) return;
-
-    final updated = await showDialog<ReminderSettings>(
-      context: context,
-      builder: (_) => _ReminderSettingsDialog(
-        initialSettings: initial,
-        permissionDenied: !_reminderService.hasPermission,
-      ),
-    );
-
-    if (!mounted || updated == null) return;
-
-    try {
-      await _groupService.saveReminderSettings(
-        userId: userId,
-        settings: updated,
-      );
-
-      bool granted = true;
-      if (updated.enabled) {
-        granted = await _reminderService.requestPermission();
-      }
-      await _refreshReminders();
-
-      if (!mounted) return;
-      if (updated.enabled && !granted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Reminder saved, but notifications are blocked. Enable '
-              'notification permission in device settings.',
-            ),
-          ),
-        );
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              updated.enabled
-                  ? 'Reminders set to every ${updated.intervalDays} '
-                      '${updated.intervalDays == 1 ? 'day' : 'days'}'
-                  : 'Payment reminders turned off',
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to save reminder settings: $e'),
-          backgroundColor: AppColors.negative,
-        ),
-      );
-    }
-  }
-
   // -----------------------------------------------------------------
   //  Create a group
   // -----------------------------------------------------------------
@@ -234,48 +170,13 @@ class _GroupsScreenState extends State<GroupsScreen>
     }
   }
 
-  Future<void> _openDefaultCurrencySettings(String currentDefault) async {
-    final userId = _currentUser?.uid;
-    if (userId == null || userId.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Sign in to manage your default currency'),
-        ),
-      );
-      return;
-    }
-
-    final chosen = await showDialog<String>(
+  Future<void> _openDefaultCurrencySettings(String currentDefault) {
+    return openDefaultCurrencySettingsDialog(
       context: context,
-      builder: (_) => DefaultCurrencyDialog(
-        currentDefaultCurrency: currentDefault,
-      ),
+      userId: _currentUser?.uid,
+      currentDefault: currentDefault,
+      groupService: _groupService,
     );
-
-    if (!mounted || chosen == null || chosen == currentDefault) return;
-
-    try {
-      await _groupService.setDefaultCurrency(
-        userId: userId,
-        currency: chosen,
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Default currency set to $chosen for new groups',
-          ),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to save default currency: $e'),
-          backgroundColor: AppColors.negative,
-        ),
-      );
-    }
   }
 
   // -----------------------------------------------------------------
@@ -390,80 +291,40 @@ class _GroupsScreenState extends State<GroupsScreen>
     }
   }
 
-  void _openPersonalDebts() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => PersonalDebtsScreen(
-          authService: _authService,
-          groupService: _groupService,
-          reminderService: _reminderService,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPersonalDebtsButton() {
-    return Container(
-      decoration: AppColors.cardDecoration(radius: 16),
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: _openPersonalDebts,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Row(
-              children: [
-                Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: AppColors.subtleSurface,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(
-                    Icons.people_outline,
-                    size: 18,
-                    color: AppColors.ink,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                const Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Personal debts',
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.ink,
-                          letterSpacing: -0.2,
-                        ),
-                      ),
-                      Text(
-                        'Balances by person across your groups',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AppColors.muted,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-                const Icon(
-                  Icons.chevron_right,
-                  size: 20,
-                  color: AppColors.hint,
-                ),
-              ],
-            ),
+  PreferredSizeWidget _buildGroupsAppBar(User? user) {
+    return AppBar(
+      title: const Text('Groups'),
+      actions: [
+        Semantics(
+          button: true,
+          label: 'Join group',
+          child: IconButton(
+            tooltip: 'Join group',
+            onPressed: _joinGroupWithToken,
+            icon: const Icon(Icons.group_add_outlined),
           ),
         ),
-      ),
+        IconButton(
+          tooltip: 'Create a group',
+          onPressed: _createGroup,
+          icon: const Icon(Icons.add),
+        ),
+        StreamBuilder<String>(
+          initialData: _groupService.getInitialDefaultCurrency(user?.uid),
+          stream: _groupService.streamDefaultCurrency(user?.uid),
+          builder: (context, currencySnap) {
+            final userDefaultCurrency = currencySnap.data ?? defaultCurrency;
+            return _UserAccountButton(
+              authService: _authService,
+              defaultCurrency: userDefaultCurrency,
+              onOpenDefaultCurrency: () =>
+                  _openDefaultCurrencySettings(userDefaultCurrency),
+              onBeforeSignOut: _reminderService.clearOnSignOut,
+            );
+          },
+        ),
+        const SizedBox(width: 8),
+      ],
     );
   }
 
@@ -474,6 +335,8 @@ class _GroupsScreenState extends State<GroupsScreen>
   Widget build(BuildContext context) {
     final user = _currentUser;
     final effectiveUserId = user?.uid ?? 'guest_user';
+    final isGroupsTab = _activeTab == AppBottomNavTab.groups;
+    final isKeyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
 
     return StreamBuilder<List<Group>>(
       initialData: _groupService.getInitialGroups(effectiveUserId),
@@ -491,53 +354,36 @@ class _GroupsScreenState extends State<GroupsScreen>
 
         return Scaffold(
           backgroundColor: AppColors.background,
-          appBar: AppBar(
-            title: const Text('Groups'),
-            actions: [
-              IconButton(
-                tooltip: 'Payment reminders',
-                onPressed: _openReminderSettings,
-                icon: const Icon(Icons.notifications_outlined),
-              ),
-              IconButton(
-                tooltip: 'Join a group',
-                onPressed: _joinGroupWithToken,
-                icon: const Icon(Icons.login),
-              ),
-              IconButton(
-                tooltip: 'Create a group',
-                onPressed: _createGroup,
-                icon: const Icon(Icons.add),
-              ),
-              StreamBuilder<String>(
-                initialData:
-                    _groupService.getInitialDefaultCurrency(user?.uid),
-                stream: _groupService.streamDefaultCurrency(user?.uid),
-                builder: (context, currencySnap) {
-                  final userDefaultCurrency =
-                      currencySnap.data ?? defaultCurrency;
-                  return _UserAccountButton(
-                    authService: _authService,
-                    defaultCurrency: userDefaultCurrency,
-                    onOpenDefaultCurrency: () =>
-                        _openDefaultCurrencySettings(userDefaultCurrency),
-                    onBeforeSignOut: _reminderService.clearOnSignOut,
-                  );
-                },
-              ),
-              const SizedBox(width: 8),
-            ],
-          ),
-          floatingActionButton: (isWaiting || hasError || groups.isEmpty)
+          extendBody: true,
+          appBar: isGroupsTab ? _buildGroupsAppBar(user) : null,
+          floatingActionButton:
+              (isGroupsTab && !isWaiting && !hasError && groups.isNotEmpty)
+                  ? FloatingActionButton.extended(
+                      onPressed: _createGroup,
+                      backgroundColor: AppColors.ink,
+                      foregroundColor: Colors.white,
+                      icon: const Icon(Icons.add),
+                      label: const Text('New group'),
+                    )
+                  : null,
+          bottomNavigationBar: isKeyboardVisible
               ? null
-              : FloatingActionButton.extended(
-                  onPressed: _createGroup,
-                  backgroundColor: AppColors.ink,
-                  foregroundColor: Colors.white,
-                  icon: const Icon(Icons.add),
-                  label: const Text('New group'),
+              : SignedInNavBar(
+                  currentTab: _activeTab,
+                  isRootScreen: true,
+                  authService: _authService,
+                  groupService: _groupService,
+                  reminderService: _reminderService,
+                  onSelectRootTab: _selectRootTab,
                 ),
-          body: () {
+          body: !isGroupsTab
+              ? PersonalDebtsScreen(
+                  authService: _authService,
+                  groupService: _groupService,
+                  reminderService: _reminderService,
+                  onSelectRootTab: _selectRootTab,
+                )
+              : () {
             if (isWaiting) {
               return const Center(
                 child: CircularProgressIndicator(color: AppColors.ink),
@@ -591,7 +437,12 @@ class _GroupsScreenState extends State<GroupsScreen>
 
             if (groups.isEmpty) {
               return SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  12,
+                  16,
+                  AppBottomNavBar.bottomScrollPadding(context),
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -600,8 +451,6 @@ class _GroupsScreenState extends State<GroupsScreen>
                       groups: const [],
                       groupService: _groupService,
                     ),
-                    const SizedBox(height: 12),
-                    _buildPersonalDebtsButton(),
                     const SizedBox(height: 18),
                     _EmptyGroups(
                       userName: user?.displayName,
@@ -625,8 +474,6 @@ class _GroupsScreenState extends State<GroupsScreen>
                           groups: groups,
                           groupService: _groupService,
                         ),
-                        const SizedBox(height: 12),
-                        _buildPersonalDebtsButton(),
                         const SizedBox(height: 18),
                         const Text(
                           'Your groups',
@@ -642,7 +489,12 @@ class _GroupsScreenState extends State<GroupsScreen>
                   ),
                 ),
                 SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 92),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    0,
+                    16,
+                    AppBottomNavBar.bottomScrollPadding(context, hasFab: true),
+                  ),
                   sliver: SliverList(
                     delegate: SliverChildBuilderDelegate(
                       (context, index) {
@@ -670,6 +522,7 @@ class _GroupsScreenState extends State<GroupsScreen>
                                         groupService: _groupService,
                                         authService: _authService,
                                         reminderService: _reminderService,
+                                        onSelectRootTab: _selectRootTab,
                                       ),
                                     ),
                                   );
@@ -1099,177 +952,6 @@ class _EmptyGroups extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _ReminderSettingsDialog extends StatefulWidget {
-  const _ReminderSettingsDialog({
-    required this.initialSettings,
-    required this.permissionDenied,
-  });
-
-  final ReminderSettings initialSettings;
-  final bool permissionDenied;
-
-  @override
-  State<_ReminderSettingsDialog> createState() =>
-      _ReminderSettingsDialogState();
-}
-
-class _ReminderSettingsDialogState extends State<_ReminderSettingsDialog> {
-  static const _presetDays = [7, 14, 30];
-
-  final _formKey = GlobalKey<FormState>();
-  late bool _enabled;
-  late int _selectedDays;
-  late bool _isCustom;
-  late final TextEditingController _customController;
-
-  @override
-  void initState() {
-    super.initState();
-    _enabled = widget.initialSettings.enabled;
-    _selectedDays = widget.initialSettings.intervalDays;
-    _isCustom = !_presetDays.contains(_selectedDays);
-    _customController = TextEditingController(
-      text: _selectedDays.toString(),
-    );
-  }
-
-  @override
-  void dispose() {
-    _customController.dispose();
-    super.dispose();
-  }
-
-  void _save() {
-    if (_enabled && _isCustom) {
-      if (!_formKey.currentState!.validate()) return;
-      _selectedDays = int.parse(_customController.text.trim());
-    }
-
-    Navigator.pop(
-      context,
-      ReminderSettings(
-        enabled: _enabled,
-        intervalDays: _selectedDays,
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Payment reminders'),
-      content: SingleChildScrollView(
-        child: Form(
-          key: _formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Remind me about unpaid balances'),
-                subtitle: Text(
-                  _enabled
-                      ? 'Every $_selectedDays ${_selectedDays == 1 ? 'day' : 'days'}'
-                      : 'Reminders are turned off',
-                ),
-                value: _enabled,
-                onChanged: (val) => setState(() => _enabled = val),
-              ),
-              if (widget.permissionDenied) ...[
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.warningSoft,
-                    border: Border.all(color: AppColors.warningBorder),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Text(
-                    'Notifications are currently blocked on this device. '
-                    'Enable them in Android Settings to see reminders.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppColors.warning,
-                    ),
-                  ),
-                ),
-              ],
-              if (_enabled) ...[
-                const SizedBox(height: 12),
-                const Text(
-                  'Reminder interval',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final days in _presetDays)
-                      ChoiceChip(
-                        label: Text('$days days'),
-                        selected: !_isCustom && _selectedDays == days,
-                        onSelected: (_) {
-                          setState(() {
-                            _isCustom = false;
-                            _selectedDays = days;
-                          });
-                        },
-                      ),
-                    ChoiceChip(
-                      label: const Text('Custom'),
-                      selected: _isCustom,
-                      onSelected: (_) {
-                        setState(() {
-                          _isCustom = true;
-                          _customController.text = _selectedDays.toString();
-                        });
-                      },
-                    ),
-                  ],
-                ),
-                if (_isCustom) ...[
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _customController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Custom days (1–365)',
-                    ),
-                    validator: (val) {
-                      if (val == null || val.trim().isEmpty) {
-                        return 'Enter number of days';
-                      }
-                      final parsed = int.tryParse(val.trim());
-                      if (parsed == null ||
-                          parsed < ReminderSettings.minIntervalDays ||
-                          parsed > ReminderSettings.maxIntervalDays) {
-                        return 'Enter a whole number from 1 to 365';
-                      }
-                      return null;
-                    },
-                  ),
-                ],
-              ],
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: _save,
-          child: const Text('Save'),
-        ),
-      ],
     );
   }
 }

@@ -15,7 +15,11 @@ class Debt {
     required this.creatorId,
     this.createdAt,
     this.status = 'open',
-  });
+    double? offsetAmount = 0.0,
+    this.settledBy,
+    this.lastOffsetRequestId,
+    this.offsetAt,
+  }) : _offsetAmount = offsetAmount;
 
   final String id;
   final String groupId;
@@ -26,8 +30,49 @@ class Debt {
   final String creatorId;
   final DateTime? createdAt;
   final String status;
+  // Nullable backing field keeps hot-reloaded in-memory Debt objects safe
+  final double? _offsetAmount;
+  final String? settledBy;
+  final String? lastOffsetRequestId;
+  final DateTime? offsetAt;
+
+  double get offsetAmount => _offsetAmount ?? 0.0;
 
   bool get isOpen => status == 'open';
+  bool get isSettledByOffset =>
+      status == 'settled_by_offset' || settledBy == 'debt_offset';
+  bool get hasOffset => offsetAmount > 0.005;
+
+  /// Amount of [amount] still active after subtracting any applied [offsetAmount].
+  double get effectiveOpenAmount {
+    final diff = amount - offsetAmount;
+    if (diff <= 0.005) return 0.0;
+    return double.parse(diff.toStringAsFixed(2));
+  }
+
+  Debt copyWith({
+    String? status,
+    double? offsetAmount,
+    String? settledBy,
+    String? lastOffsetRequestId,
+    DateTime? offsetAt,
+  }) {
+    return Debt(
+      id: id,
+      groupId: groupId,
+      debtorId: debtorId,
+      creditorId: creditorId,
+      amount: amount,
+      note: note,
+      creatorId: creatorId,
+      createdAt: createdAt,
+      status: status ?? this.status,
+      offsetAmount: offsetAmount ?? this.offsetAmount,
+      settledBy: settledBy ?? this.settledBy,
+      lastOffsetRequestId: lastOffsetRequestId ?? this.lastOffsetRequestId,
+      offsetAt: offsetAt ?? this.offsetAt,
+    );
+  }
 
   static int _unitScaleFor(String? currency) {
     final minorUnits = currencyMinorUnits(currency);
@@ -114,20 +159,26 @@ class Debt {
           ? Timestamp.fromDate(createdAt!)
           : FieldValue.serverTimestamp(),
       'status': status,
+      if (offsetAmount > 0.005) 'offsetAmount': offsetAmount,
+      'settledBy': ?settledBy,
+      'lastOffsetRequestId': ?lastOffsetRequestId,
+      'offsetAt': ?(offsetAt != null ? Timestamp.fromDate(offsetAt!) : null),
     };
   }
 
   factory Debt.fromMap(String id, Map<String, dynamic> map) {
-    DateTime? createdAt;
-    final createdRaw = map['createdAt'];
-    if (createdRaw is Timestamp) {
-      createdAt = createdRaw.toDate();
-    } else if (createdRaw is DateTime) {
-      createdAt = createdRaw;
+    DateTime? parseTimestamp(dynamic raw) {
+      if (raw is Timestamp) return raw.toDate();
+      if (raw is DateTime) return raw;
+      return null;
     }
 
     final amountRaw = map['amount'];
     final double amount = (amountRaw is num) ? amountRaw.toDouble() : 0.0;
+
+    final offsetRaw = map['offsetAmount'];
+    final double offsetAmount =
+        (offsetRaw is num && offsetRaw > 0) ? offsetRaw.toDouble() : 0.0;
 
     return Debt(
       id: id,
@@ -137,8 +188,12 @@ class Debt {
       amount: amount,
       note: map['note'] as String?,
       creatorId: map['creatorId'] as String? ?? '',
-      createdAt: createdAt,
+      createdAt: parseTimestamp(map['createdAt']),
       status: map['status'] as String? ?? 'open',
+      offsetAmount: offsetAmount,
+      settledBy: map['settledBy'] as String?,
+      lastOffsetRequestId: map['lastOffsetRequestId'] as String?,
+      offsetAt: parseTimestamp(map['offsetAt']),
     );
   }
 
@@ -169,11 +224,11 @@ class Debt {
     };
 
     for (final debt in debts) {
-      if (!debt.isOpen) continue;
-      balances[debt.debtorId] =
-          (balances[debt.debtorId] ?? 0.0) - debt.amount;
-      balances[debt.creditorId] =
-          (balances[debt.creditorId] ?? 0.0) + debt.amount;
+      if (!debt.isOpen && !debt.isSettledByOffset) continue;
+      final openAmt = debt.effectiveOpenAmount;
+      if (openAmt <= 0.005) continue;
+      balances[debt.debtorId] = (balances[debt.debtorId] ?? 0.0) - openAmt;
+      balances[debt.creditorId] = (balances[debt.creditorId] ?? 0.0) + openAmt;
     }
 
     for (final expense in expenses) {
@@ -276,26 +331,32 @@ class Debt {
       poolByPair[key] = (poolByPair[key] ?? 0.0) + payment.amount;
     }
 
-    // Sort open debts oldest-first so earlier debts are settled first
-    final sortedDebts = debts.where((d) => d.isOpen).toList()
-      ..sort((a, b) {
-        final aTime = a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-        final bTime = b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-        return aTime.compareTo(bTime);
-      });
+    // Sort open/offset-settled debts oldest-first so earlier debts are settled first
+    final sortedDebts =
+        debts.where((d) => d.isOpen || d.isSettledByOffset).toList()
+          ..sort((a, b) {
+            final aTime = a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+            final bTime = b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+            return aTime.compareTo(bTime);
+          });
 
     for (final debt in sortedDebts) {
+      final openAmt = debt.effectiveOpenAmount;
+      if (openAmt <= 0.005) {
+        remainingByDebtId[debt.id] = 0.0;
+        continue;
+      }
       final key = '${debt.debtorId}->${debt.creditorId}';
       final available = poolByPair[key] ?? 0.0;
-      if (available >= debt.amount - 0.005) {
+      if (available >= openAmt - 0.005) {
         remainingByDebtId[debt.id] = 0.0;
-        poolByPair[key] = available - debt.amount;
+        poolByPair[key] = available - openAmt;
       } else if (available > 0.005) {
-        final left = double.parse((debt.amount - available).toStringAsFixed(2));
+        final left = double.parse((openAmt - available).toStringAsFixed(2));
         remainingByDebtId[debt.id] = left;
         poolByPair[key] = 0.0;
       } else {
-        remainingByDebtId[debt.id] = debt.amount;
+        remainingByDebtId[debt.id] = openAmt;
       }
     }
 

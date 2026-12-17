@@ -842,6 +842,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Confirm'), findsOneWidget);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -140));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Confirm'));
     await tester.pumpAndSettle();
 
@@ -1026,8 +1028,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Open Payment reminders dialog
-    await tester.tap(find.byTooltip('Payment reminders'));
+    // Open Payment reminders dialog from Notifications hub
+    await tester.tap(find.byTooltip('Notifications'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Payment reminders'));
     await tester.pumpAndSettle();
 
     expect(find.text('Payment reminders'), findsOneWidget);
@@ -1830,8 +1834,371 @@ void main() {
       find.text('Nimsara needs to pay you', findRichText: true),
       findsOneWidget,
     );
+    // Verify read-only: no debt records were modified or added
     expect(find.textContaining('Navodya'), findsNothing);
     expect(find.textContaining('Ahas'), findsNothing);
+  });
+
+  testWidgets(
+      'Trip group Add debt succeeds for Ahas paid LKR 10,000 / You pays back and records debt + activity',
+      (tester) async {
+    final service = GroupService();
+    final group = await service.createGroup(
+      name: 'Galle 2026',
+      kind: GroupKind.trip,
+      creatorId: 'uid_ahas',
+      creatorName: 'Ahas Gawwa',
+      currency: 'LKR',
+    );
+    final token = await service.createInvitation(
+      groupId: group.id,
+      creatorId: 'uid_ahas',
+    );
+    await service.joinGroupWithToken(
+      token,
+      'uid_me',
+      userName: 'Nimsara Navodya',
+    );
+
+    final meAuth = _TestAuthService(
+      testUser: _FakeUser(uid: 'uid_me', displayName: 'Nimsara Navodya'),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupDetailsScreen(
+          group: service.getInitialGroup(group.id)!,
+          groupService: service,
+          authService: meAuth,
+          reminderService: ReminderService(
+            scheduler: _FakeNotificationScheduler(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open Add debt dialog in the Trip group
+    await tester.tap(find.text('Add debt'));
+    await tester.pumpAndSettle();
+
+    // Switch "Who paid?" from You to Ahas -> You becomes selected debtor
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ahas').last);
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(CheckboxListTile, 'You'), findsOneWidget);
+    expect(find.widgetWithText(CheckboxListTile, 'Ahas'), findsNothing);
+
+    // Enter comma-formatted total amount: 10,000
+    final amountField = find
+        .descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextFormField),
+        )
+        .first;
+    await tester.enterText(amountField, '10,000');
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('1 member · LKR 10000 total · LKR 10000 each.'),
+      findsOneWidget,
+    );
+    expect(find.text('You need to pay Ahas LKR 10000'), findsOneWidget);
+
+    // Submit -> closes dialog cleanly, updates balances, debt list, and activity
+    final submitBtn = find
+        .descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text('Add debt'),
+        )
+        .last;
+    await tester.tap(submitBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.bySemanticsLabel('You need to pay LKR 10000'), findsOneWidget);
+    expect(find.bySemanticsLabel('Ahas will receive LKR 10000'), findsOneWidget);
+    expect(
+      find.text('You need to pay Ahas', findRichText: true),
+      findsOneWidget,
+    );
+
+    final savedDebts = service.getInitialDebts(group.id)!;
+    expect(savedDebts.length, 1);
+    expect(savedDebts.single.debtorId, 'uid_me');
+    expect(savedDebts.single.creditorId, 'uid_ahas');
+    expect(savedDebts.single.amount, 10000.0);
+
+    final activities =
+        service.getInitialActivities(group.id, userId: 'uid_me')!;
+    expect(
+      activities.any(
+        (a) =>
+            a.type == GroupActivityType.debtAdded &&
+            a.recordId == savedDebts.single.id &&
+            a.amount == 10000.0,
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets(
+      'Add debt stops spinning on timeout, prevents duplicate submissions, and allows retry',
+      (tester) async {
+    final stallingService = _StallingThenSucceedingAddDebtsService();
+    final group = await stallingService.createGroup(
+      name: 'Galle 2026',
+      kind: GroupKind.trip,
+      creatorId: 'uid_ahas',
+      creatorName: 'Ahas Gawwa',
+      currency: 'LKR',
+    );
+    final token = await stallingService.createInvitation(
+      groupId: group.id,
+      creatorId: 'uid_ahas',
+    );
+    await stallingService.joinGroupWithToken(
+      token,
+      'uid_me',
+      userName: 'Nimsara Navodya',
+    );
+
+    final meAuth = _TestAuthService(
+      testUser: _FakeUser(uid: 'uid_me', displayName: 'Nimsara Navodya'),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupDetailsScreen(
+          group: stallingService.getInitialGroup(group.id)!,
+          groupService: stallingService,
+          authService: meAuth,
+          reminderService: ReminderService(
+            scheduler: _FakeNotificationScheduler(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Add debt'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ahas').last);
+    await tester.pumpAndSettle();
+
+    final amountField = find
+        .descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextFormField),
+        )
+        .first;
+    await tester.enterText(amountField, '10000');
+    await tester.pumpAndSettle();
+
+    final submitBtn = find
+        .descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(FilledButton),
+        )
+        .last;
+
+    // First tap triggers saving spinner; second tap while saving is ignored
+    await tester.tap(submitBtn);
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.tap(submitBtn, warnIfMissed: false);
+    await tester.pump();
+    expect(stallingService.addDebtsCalls, 1);
+
+    // Advance past 25s timeout -> spinner stops, error shown, dialog stays open, button re-enabled
+    await tester.pump(const Duration(seconds: 26));
+    await tester.pump();
+
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(
+      find.textContaining('Saving timed out'),
+      findsOneWidget,
+    );
+    expect(stallingService.getInitialDebts(group.id), isEmpty);
+
+    // Retry succeeds with the same submissionId and isRetry=true, and closes the dialog
+    await tester.tap(submitBtn);
+    await tester.pumpAndSettle();
+
+    expect(stallingService.addDebtsCalls, 2);
+    expect(stallingService.recordedIsRetry, [false, true]);
+    expect(
+      stallingService.recordedSubmissionIds[0],
+      stallingService.recordedSubmissionIds[1],
+    );
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(stallingService.getInitialDebts(group.id)!.length, 1);
+  });
+
+  test('GroupService.formatFirestoreError preserves specific error code, stage, and reason', () {
+    final cacheHintErr = GroupService.formatFirestoreError(
+      FirebaseException(
+        plugin: 'cloud_firestore',
+        code: 'unavailable',
+        message:
+            'Failed to get document from server. (However, this document does exist in the local cache. Run again without setting source to SERVER to retrieve the cached document.)',
+      ),
+      stage: 'checking group',
+    );
+    expect(cacheHintErr, contains('[unavailable]'));
+    expect(cacheHintErr, contains('checking group'));
+    expect(cacheHintErr, contains('Retry'));
+    expect(cacheHintErr.toLowerCase(), isNot(contains('permission')));
+    expect(
+      cacheHintErr,
+      isNot(contains('Run again without setting source to SERVER')),
+    );
+
+    final offlineErr = GroupService.formatFirestoreError(
+      FirebaseException(
+        plugin: 'cloud_firestore',
+        code: 'unavailable',
+        message: 'Failed to get document because the client is offline.',
+      ),
+      stage: 'checking group',
+    );
+    expect(offlineErr, contains('[unavailable]'));
+    expect(offlineErr, contains('checking group'));
+    expect(offlineErr, contains('Retry'));
+
+    final permErr = GroupService.formatFirestoreError(
+      FirebaseException(
+        plugin: 'cloud_firestore',
+        code: 'permission-denied',
+        message: 'Missing or insufficient permissions.',
+      ),
+      stage: 'saving debt and activity',
+    );
+    expect(permErr, contains('[permission-denied]'));
+    expect(permErr, contains('saving debt and activity'));
+    expect(permErr, contains('Missing or insufficient permissions.'));
+
+    final deadlineErr = GroupService.formatFirestoreError(
+      FirebaseException(
+        plugin: 'cloud_firestore',
+        code: 'deadline-exceeded',
+        message: 'Deadline exceeded.',
+      ),
+      stage: 'saving debt and activity',
+    );
+    expect(deadlineErr, contains('[deadline-exceeded]'));
+    expect(deadlineErr, contains('saving debt and activity'));
+  });
+
+  testWidgets(
+      'Trip group Add debt surfaces clear [unavailable] error and Retry button for LKR 150 without creating duplicates on retry',
+      (tester) async {
+    final service = _UnavailableThenSucceedingAddDebtsService();
+    final group = await service.createGroup(
+      name: 'Galle 2026',
+      kind: GroupKind.trip,
+      creatorId: 'uid_ahas',
+      creatorName: 'Ahas Gawwa',
+      currency: 'LKR',
+    );
+    final token = await service.createInvitation(
+      groupId: group.id,
+      creatorId: 'uid_ahas',
+    );
+    await service.joinGroupWithToken(
+      token,
+      'uid_me',
+      userName: 'Nimsara Navodya',
+    );
+
+    final meAuth = _TestAuthService(
+      testUser: _FakeUser(uid: 'uid_me', displayName: 'Nimsara Navodya'),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupDetailsScreen(
+          group: service.getInitialGroup(group.id)!,
+          groupService: service,
+          authService: meAuth,
+          reminderService: ReminderService(
+            scheduler: _FakeNotificationScheduler(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Add debt'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ahas').last);
+    await tester.pumpAndSettle();
+
+    final amountField = find
+        .descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextFormField),
+        )
+        .first;
+    await tester.enterText(amountField, '150');
+    await tester.pumpAndSettle();
+
+    final initialSubmitBtn = find.widgetWithText(FilledButton, 'Add debt');
+    expect(initialSubmitBtn, findsOneWidget);
+
+    // First attempt fails with specific Firestore [unavailable] error; nothing saved
+    await tester.tap(initialSubmitBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.textContaining('[unavailable]'), findsOneWidget);
+    expect(find.textContaining('tap Retry'), findsOneWidget);
+    expect(
+      find.textContaining('Run again without setting source to SERVER'),
+      findsNothing,
+    );
+    final retryBtn = find.widgetWithText(FilledButton, 'Retry');
+    expect(retryBtn, findsOneWidget);
+    expect(service.getInitialDebts(group.id), isEmpty);
+
+    // Tapping Retry keeps the same submissionId with isRetry=true -> saves exactly 1 LKR 150 debt + 1 activity
+    await tester.tap(retryBtn);
+    await tester.pumpAndSettle();
+
+    expect(service.addDebtsCalls, 2);
+    expect(service.recordedIsRetry, [false, true]);
+    expect(
+      service.recordedSubmissionIds[0],
+      service.recordedSubmissionIds[1],
+    );
+    expect(find.byType(AlertDialog), findsNothing);
+    final debts = service.getInitialDebts(group.id)!;
+    expect(debts.length, 1);
+    expect(debts.single.debtorId, 'uid_me');
+    expect(debts.single.creditorId, 'uid_ahas');
+    expect(debts.single.amount, 150.0);
+
+    final activities =
+        service.getInitialActivities(group.id, userId: 'uid_me')!;
+    expect(
+      activities.where(
+        (a) =>
+            a.type == GroupActivityType.debtAdded &&
+            a.recordId == debts.single.id &&
+            a.amount == 150.0,
+      ),
+      hasLength(1),
+    );
   });
 }
 
@@ -1932,7 +2299,94 @@ class _FailingAddDebtsGroupService extends GroupService {
     String? currency,
     String? note,
     required String creatorId,
+    String? submissionId,
+    bool isRetry = false,
   }) async {
     throw Exception('Network unavailable');
+  }
+}
+
+class _StallingThenSucceedingAddDebtsService extends GroupService {
+  int addDebtsCalls = 0;
+  final List<String?> recordedSubmissionIds = [];
+  final List<bool> recordedIsRetry = [];
+
+  @override
+  Future<List<Debt>> addDebts({
+    required String groupId,
+    required String creditorId,
+    required List<String> debtorIds,
+    required double totalAmount,
+    String? currency,
+    String? note,
+    required String creatorId,
+    String? submissionId,
+    bool isRetry = false,
+  }) async {
+    addDebtsCalls++;
+    recordedSubmissionIds.add(submissionId);
+    recordedIsRetry.add(isRetry);
+    if (addDebtsCalls == 1) {
+      // Simulate Firestore WriteBatch.commit() hanging forever when offline
+      return Completer<List<Debt>>().future;
+    }
+    return super.addDebts(
+      groupId: groupId,
+      creditorId: creditorId,
+      debtorIds: debtorIds,
+      totalAmount: totalAmount,
+      currency: currency,
+      note: note,
+      creatorId: creatorId,
+      submissionId: submissionId,
+      isRetry: isRetry,
+    );
+  }
+}
+
+class _UnavailableThenSucceedingAddDebtsService extends GroupService {
+  int addDebtsCalls = 0;
+  final List<String?> recordedSubmissionIds = [];
+  final List<bool> recordedIsRetry = [];
+
+  @override
+  Future<List<Debt>> addDebts({
+    required String groupId,
+    required String creditorId,
+    required List<String> debtorIds,
+    required double totalAmount,
+    String? currency,
+    String? note,
+    required String creatorId,
+    String? submissionId,
+    bool isRetry = false,
+  }) async {
+    addDebtsCalls++;
+    recordedSubmissionIds.add(submissionId);
+    recordedIsRetry.add(isRetry);
+    if (addDebtsCalls == 1) {
+      throw Exception(
+        GroupService.formatFirestoreError(
+          FirebaseException(
+            plugin: 'cloud_firestore',
+            code: 'unavailable',
+            message:
+                'Failed to get document from server. (However, this document does exist in the local cache. Run again without setting source to SERVER to retrieve the cached document.)',
+          ),
+          stage: 'checking group',
+        ),
+      );
+    }
+    return super.addDebts(
+      groupId: groupId,
+      creditorId: creditorId,
+      debtorIds: debtorIds,
+      totalAmount: totalAmount,
+      currency: currency,
+      note: note,
+      creatorId: creatorId,
+      submissionId: submissionId,
+      isRetry: isRetry,
+    );
   }
 }

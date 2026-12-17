@@ -428,6 +428,8 @@ void main() {
         expect(find.text('You: LKR 100 · Bob: LKR 100'), findsOneWidget);
 
         // Tap trip expense to view full share breakdown
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, -180));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Hotel'));
         await tester.pumpAndSettle();
         expect(

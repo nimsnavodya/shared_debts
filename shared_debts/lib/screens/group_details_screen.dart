@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -12,7 +16,9 @@ import '../services/reminder_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/currencies.dart';
 import '../utils/formatters.dart';
+import '../widgets/app_bottom_nav_bar.dart';
 import '../widgets/currency_dialogs.dart';
+import '../widgets/signed_in_nav_bar.dart';
 import 'group_activity_screen.dart';
 
 class GroupDetailsScreen extends StatefulWidget {
@@ -22,12 +28,14 @@ class GroupDetailsScreen extends StatefulWidget {
     this.groupService,
     this.authService,
     this.reminderService,
+    this.onSelectRootTab,
   });
 
   final Group group;
   final GroupService? groupService;
   final AuthService? authService;
   final ReminderService? reminderService;
+  final ValueChanged<AppBottomNavTab>? onSelectRootTab;
 
   @override
   State<GroupDetailsScreen> createState() => _GroupDetailsScreenState();
@@ -175,6 +183,8 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
           group: group,
           groupService: _groupService,
           authService: _authService,
+          reminderService: _reminderService,
+          onSelectRootTab: widget.onSelectRootTab,
         ),
       ),
     );
@@ -182,7 +192,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
 
   Future<void> _openAddDebtDialog() async {
     final group = _activeGroup.id.isNotEmpty ? _activeGroup : widget.group;
-    final members = group.memberIds;
+    final members = group.memberIds.toSet().toList();
     if (members.length < 2) {
       await showDialog(
         context: context,
@@ -203,6 +213,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       return;
     }
 
+    final groupCurrency = group.effectiveCurrency;
     final savedCount = await showDialog<int>(
       context: context,
       barrierDismissible: true,
@@ -212,17 +223,19 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         formatMemberLabel: _formatMemberLabel,
         formatMemberObjectLabel: _formatMemberObjectLabel,
         formatAmount: _formatAmount,
-        currency: _activeCurrency,
+        currency: groupCurrency,
         onSave: (result) async {
           final creatorId = _currentUser?.uid ?? 'guest_user';
           await _groupService.addDebts(
-            groupId: widget.group.id,
+            groupId: group.id,
             creditorId: result.creditorId,
             debtorIds: result.debtorIds,
             totalAmount: result.totalAmount,
-            currency: _activeCurrency,
+            currency: groupCurrency,
             note: result.note,
             creatorId: creatorId,
+            submissionId: result.submissionId,
+            isRetry: result.isRetry,
           );
         },
       ),
@@ -389,9 +402,11 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
             currentUid.isNotEmpty &&
             currentUid == group.creatorId &&
             group.memberIds.contains(currentUid);
+        final isKeyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
 
         return Scaffold(
           backgroundColor: AppColors.background,
+          extendBody: true,
           appBar: AppBar(
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -477,6 +492,15 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
             icon: const Icon(Icons.add),
             label: const Text('Add debt'),
           ),
+          bottomNavigationBar: isKeyboardVisible
+              ? null
+              : SignedInNavBar(
+                  currentTab: AppBottomNavTab.groups,
+                  authService: _authService,
+                  groupService: _groupService,
+                  reminderService: _reminderService,
+                  onSelectRootTab: widget.onSelectRootTab,
+                ),
           body: StreamBuilder<List<Debt>>(
             initialData: _groupService.getInitialDebts(group.id),
             stream: _groupService.streamDebts(group.id),
@@ -929,7 +953,15 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                       hasScrollBody: false,
                       child: Center(
                         child: Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 16, 24, 96),
+                          padding: EdgeInsets.fromLTRB(
+                            24,
+                            16,
+                            24,
+                            AppBottomNavBar.bottomScrollPadding(
+                              context,
+                              hasFab: true,
+                            ),
+                          ),
                           child: Container(
                             width: double.infinity,
                             padding: const EdgeInsets.symmetric(
@@ -983,7 +1015,12 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                         16,
                         0,
                         16,
-                        historyPayments.isEmpty ? 96 : 12,
+                        historyPayments.isEmpty
+                            ? AppBottomNavBar.bottomScrollPadding(
+                                context,
+                                hasFab: true,
+                              )
+                            : 12,
                       ),
                       sliver: SliverList(
                         delegate: SliverChildBuilderDelegate(
@@ -1004,7 +1041,15 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                   if (historyPayments.isNotEmpty)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 96),
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          10,
+                          16,
+                          AppBottomNavBar.bottomScrollPadding(
+                            context,
+                            hasFab: true,
+                          ),
+                        ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -1285,7 +1330,9 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
   void _showDebtDetails(Debt debt, double remaining, String statusLabel) {
     final rows = <(String, String)>[
       ('Who pays', _formatNeedsToPaySentence(debt.debtorId, debt.creditorId)),
-      ('Amount', _formatAmount(debt.amount)),
+      ('Original amount', _formatAmount(debt.amount)),
+      if (debt.hasOffset)
+        ('Settled by debt offset', _formatAmount(debt.offsetAmount)),
       if (remaining > 0.005 && remaining < debt.amount - 0.005)
         ('Remaining', _formatAmount(remaining)),
       ('Status', statusLabel),
@@ -1651,7 +1698,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     final debtor = _formatMemberLabel(debt.debtorId);
     final creditor = _formatMemberObjectLabel(debt.creditorId);
     final isDebtorCurrentUser = _isCurrentUser(debt.debtorId);
-    final bool isSettled = allSettled || remaining <= 0.005;
+    final bool isSettled = !debt.isOpen || allSettled || remaining <= 0.005;
     final bool isPartial = !isSettled && remaining < debt.amount - 0.005;
 
     final String statusLabel;
@@ -1659,7 +1706,12 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     final Color statusBorder;
     final Color statusTextColor;
 
-    if (isSettled) {
+    if (debt.isSettledByOffset) {
+      statusLabel = 'Settled by debt offset';
+      statusBg = AppColors.positiveSoft;
+      statusBorder = AppColors.positiveBorder;
+      statusTextColor = AppColors.positive;
+    } else if (isSettled) {
       statusLabel = 'Settled';
       statusBg = AppColors.positiveSoft;
       statusBorder = AppColors.positiveBorder;
@@ -1792,12 +1844,16 @@ class _AddDebtResult {
     required this.creditorId,
     required this.debtorIds,
     required this.totalAmount,
+    required this.submissionId,
+    this.isRetry = false,
     this.note,
   });
 
   final String creditorId;
   final List<String> debtorIds;
   final double totalAmount;
+  final String submissionId;
+  final bool isRetry;
   final String? note;
 }
 
@@ -1825,6 +1881,11 @@ class _AddDebtDialog extends StatefulWidget {
 }
 
 class _AddDebtDialogState extends State<_AddDebtDialog> {
+  static const Duration _saveTimeout = Duration(seconds: 25);
+  static final RegExp _amountFormatPattern =
+      RegExp(r'^(\d+|\d{1,3}(,\d{3})+)(\.\d+)?$');
+  static final Random _random = Random();
+
   final _formKey = GlobalKey<FormState>();
   final _amountController = TextEditingController();
   final _noteController = TextEditingController();
@@ -1834,6 +1895,27 @@ class _AddDebtDialogState extends State<_AddDebtDialog> {
   String? _debtorsError;
   String? _saveError;
   bool _isSaving = false;
+  String? _pendingSubmissionId;
+  bool _hasAttemptedSubmission = false;
+
+  static double? _parseAmountInput(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || !_amountFormatPattern.hasMatch(trimmed)) {
+      return null;
+    }
+    return double.tryParse(trimmed.replaceAll(',', ''));
+  }
+
+  String _nextSubmissionId() {
+    final ts = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    final rand = _random.nextInt(1 << 30).toRadixString(36);
+    return 'd_${ts}_$rand';
+  }
+
+  void _invalidateSubmissionId() {
+    _pendingSubmissionId = null;
+    _hasAttemptedSubmission = false;
+  }
 
   List<String> get _eligibleDebtors =>
       widget.members.where((id) => id != _paidById).toList();
@@ -1876,6 +1958,7 @@ class _AddDebtDialogState extends State<_AddDebtDialog> {
         _debtorsError = null;
       }
       _saveError = null;
+      _invalidateSubmissionId();
     });
   }
 
@@ -1883,7 +1966,7 @@ class _AddDebtDialogState extends State<_AddDebtDialog> {
     final orderedDebtors = _orderedSelectedDebtors;
     if (orderedDebtors.isEmpty) return null;
 
-    final parsed = double.tryParse(_amountController.text.trim());
+    final parsed = _parseAmountInput(_amountController.text);
     if (parsed == null || parsed <= 0) return null;
 
     final Map<String, double> shares;
@@ -1953,14 +2036,20 @@ class _AddDebtDialogState extends State<_AddDebtDialog> {
     });
     if (!formValid) return;
 
-    final parsedAmount = double.tryParse(_amountController.text.trim());
+    final parsedAmount = _parseAmountInput(_amountController.text);
     if (parsedAmount == null || parsedAmount <= 0) return;
 
+    FocusScope.of(context).unfocus();
+
     final note = _noteController.text.trim();
+    final isRetry = _hasAttemptedSubmission && _pendingSubmissionId != null;
+    final submissionId = _pendingSubmissionId ??= _nextSubmissionId();
     final result = _AddDebtResult(
       creditorId: _paidById,
       debtorIds: orderedDebtors,
       totalAmount: parsedAmount,
+      submissionId: submissionId,
+      isRetry: isRetry,
       note: note.isNotEmpty ? note : null,
     );
 
@@ -1969,19 +2058,42 @@ class _AddDebtDialogState extends State<_AddDebtDialog> {
       _saveError = null;
     });
 
+    var didSucceed = false;
     try {
-      await widget.onSave(result);
+      await widget.onSave(result).timeout(_saveTimeout);
+      didSucceed = true;
+      _pendingSubmissionId = null;
+      _hasAttemptedSubmission = false;
       if (!mounted) return;
       Navigator.pop(context, orderedDebtors.length);
-    } catch (e) {
+    } on TimeoutException catch (e, stackTrace) {
+      _hasAttemptedSubmission = true;
+      if (kDebugMode) {
+        debugPrint('[AddDebtDialog] Save timed out: $e\n$stackTrace');
+      }
+      if (!mounted) return;
+      setState(() {
+        _saveError =
+            'Saving timed out waiting for Firestore response. Please try again.';
+      });
+    } catch (e, stackTrace) {
+      _hasAttemptedSubmission = true;
+      if (kDebugMode) {
+        debugPrint('[AddDebtDialog] Save failed: $e\n$stackTrace');
+      }
       if (!mounted) return;
       final cleanMsg = e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
       setState(() {
-        _isSaving = false;
         _saveError = cleanMsg.isNotEmpty
             ? 'Could not save debt: $cleanMsg'
             : 'Could not save debt. Please try again.';
       });
+    } finally {
+      if (!didSucceed && mounted && _isSaving) {
+        setState(() {
+          _isSaving = false;
+        });
+      }
     }
   }
 
@@ -2103,6 +2215,7 @@ class _AddDebtDialogState extends State<_AddDebtDialog> {
                                       _debtorsError = null;
                                     }
                                     _saveError = null;
+                                    _invalidateSubmissionId();
                                   });
                                 },
                         ),
@@ -2143,12 +2256,15 @@ class _AddDebtDialogState extends State<_AddDebtDialog> {
                   decoration: const InputDecoration(
                     hintText: 'e.g. 900',
                   ),
-                  onChanged: (_) => setState(() => _saveError = null),
+                  onChanged: (_) => setState(() {
+                    _saveError = null;
+                    _invalidateSubmissionId();
+                  }),
                   validator: (val) {
                     if (val == null || val.trim().isEmpty) {
                       return 'Enter a total amount';
                     }
-                    final parsed = double.tryParse(val.trim());
+                    final parsed = _parseAmountInput(val);
                     if (parsed == null || !parsed.isFinite || parsed <= 0) {
                       return 'Enter a positive amount';
                     }
@@ -2233,6 +2349,7 @@ class _AddDebtDialogState extends State<_AddDebtDialog> {
                   controller: _noteController,
                   enabled: !_isSaving,
                   textCapitalization: TextCapitalization.sentences,
+                  onChanged: (_) => _invalidateSubmissionId(),
                   decoration: const InputDecoration(
                     hintText: 'e.g. Dinner, Fuel, Groceries',
                   ),
@@ -2279,7 +2396,7 @@ class _AddDebtDialogState extends State<_AddDebtDialog> {
                       color: Colors.white,
                     ),
                   )
-                : const Text('Add debt'),
+                : Text(_saveError != null ? 'Retry' : 'Add debt'),
           ),
         ],
       ),

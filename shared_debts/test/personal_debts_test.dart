@@ -241,6 +241,19 @@ void main() {
 
       expect(report.groupBreakdowns.length, 3);
       expect(report.hasAnyOppositeOffsetting, isTrue);
+
+      final g1Breakdown =
+          report.groupBreakdowns.firstWhere((b) => b.group.id == 'g1');
+      final g2Breakdown =
+          report.groupBreakdowns.firstWhere((b) => b.group.id == 'g2');
+      final g3Breakdown =
+          report.groupBreakdowns.firstWhere((b) => b.group.id == 'g3');
+      expect(g1Breakdown.netAmount, 1000.0);
+      expect(g1Breakdown.isZeroNet, isFalse);
+      expect(g2Breakdown.netAmount, -400.0);
+      expect(g2Breakdown.isZeroNet, isFalse);
+      expect(g3Breakdown.netAmount, -50.0);
+      expect(g3Breakdown.isZeroNet, isFalse);
     });
 
     test(
@@ -372,7 +385,7 @@ void main() {
 
   group('Personal debts UI screens', () {
     testWidgets(
-        'GroupsScreen Personal debts button opens people list, detail screen with offsetting net, separate currencies, payment history, and opens original group',
+        'GroupsScreen Personal debts tab opens people list, detail screen with offsetting net, separate currencies, simplified group summary cards, and opens original group',
         (tester) async {
       final service = GroupService();
 
@@ -487,9 +500,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Tap Personal debts button on Groups home screen
-      expect(find.text('Personal debts'), findsOneWidget);
-      await tester.tap(find.text('Personal debts'));
+      // Old inline Personal debts button is removed; tap Personal debts tab in bottom bar
+      expect(
+        find.text('Balances by person across your groups'),
+        findsNothing,
+      );
+      expect(find.byTooltip('Personal debts'), findsOneWidget);
+      await tester.tap(find.byTooltip('Personal debts'));
       await tester.pumpAndSettle();
 
       // Person appears ONCE with first name and 3 shared groups; signed-in user and emails hidden
@@ -520,21 +537,29 @@ void main() {
       );
       expect(find.text('Open group'), findsNothing);
 
-      // Group-by-group breakdown shows original debts, partial status, and separate payment history
+      // By-group section shows only compact group summary cards (name, currency, net)
+      // and hides individual debt rows and payment history entries
       await tester.scrollUntilVisible(find.text('Colombo Lunch'), 200);
       expect(find.text('Colombo Lunch'), findsOneWidget);
-      expect(find.text('Partial (of LKR 600)'), findsOneWidget);
-      expect(find.text('Payment history'), findsOneWidget);
-      expect(find.text('Pramod paid you'), findsOneWidget);
-      expect(find.text('Confirmed'), findsOneWidget);
+      expect(find.text('Pramod needs to pay you — LKR 400'), findsOneWidget);
+      expect(find.text('Partial (of LKR 600)'), findsNothing);
+      expect(find.text('Payment history'), findsNothing);
+      expect(find.text('Pramod paid you'), findsNothing);
+      expect(find.text('Confirmed'), findsNothing);
 
-      await tester.scrollUntilVisible(find.text('Train tickets'), 200);
+      await tester.scrollUntilVisible(find.text('Ella Trip'), 200);
       expect(find.text('Ella Trip'), findsOneWidget);
-      expect(find.text('Train tickets'), findsOneWidget);
+      expect(find.text('You need to pay Pramod — LKR 1000'), findsOneWidget);
+      expect(find.text('Train tickets'), findsNothing);
 
-      // Open original group via the accessible icon-only button
+      await tester.scrollUntilVisible(find.text('Europe Trip'), 200);
+      expect(find.text('Europe Trip'), findsOneWidget);
+      expect(find.text('Pramod needs to pay you — EUR 45'), findsOneWidget);
+      expect(find.text('Museum'), findsNothing);
+
+      // Open original group via tapping a group summary card (and icon button remains)
       expect(find.byTooltip('Open group'), findsWidgets);
-      await tester.tap(find.byTooltip('Open group').first);
+      await tester.tap(find.text('Colombo Lunch'));
       await tester.pumpAndSettle();
       expect(find.byType(GroupDetailsScreen), findsOneWidget);
 
@@ -614,7 +639,11 @@ void main() {
         find.textContaining('This net summary is a read-only overview'),
         findsNothing,
       );
-      expect(find.text('Open'), findsNWidgets(2));
+      expect(find.text('Open'), findsNothing);
+      expect(find.text('Trip A'), findsOneWidget);
+      expect(find.text('You need to pay Pramod — LKR 500'), findsOneWidget);
+      expect(find.text('Trip B'), findsOneWidget);
+      expect(find.text('Pramod needs to pay you — LKR 500'), findsOneWidget);
     });
 
     testWidgets(

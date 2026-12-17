@@ -8,8 +8,11 @@ import '../models/payment.dart';
 import '../models/trip_expense.dart';
 import '../services/auth_service.dart';
 import '../services/group_service.dart';
+import '../services/reminder_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/app_bottom_nav_bar.dart';
+import '../widgets/signed_in_nav_bar.dart';
 
 class GroupActivityScreen extends StatefulWidget {
   const GroupActivityScreen({
@@ -17,13 +20,17 @@ class GroupActivityScreen extends StatefulWidget {
     required this.group,
     this.groupService,
     this.authService,
+    this.reminderService,
     this.now,
+    this.onSelectRootTab,
   });
 
   final Group group;
   final GroupService? groupService;
   final AuthService? authService;
+  final ReminderService? reminderService;
   final DateTime Function()? now;
+  final ValueChanged<AppBottomNavTab>? onSelectRootTab;
 
   @override
   State<GroupActivityScreen> createState() => _GroupActivityScreenState();
@@ -32,12 +39,14 @@ class GroupActivityScreen extends StatefulWidget {
 class _GroupActivityScreenState extends State<GroupActivityScreen> {
   late GroupService _groupService;
   late AuthService _authService;
+  late ReminderService _reminderService;
 
   @override
   void initState() {
     super.initState();
     _groupService = widget.groupService ?? GroupService();
     _authService = widget.authService ?? AuthService();
+    _reminderService = widget.reminderService ?? ReminderService();
   }
 
   @override
@@ -48,6 +57,9 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
     }
     if (widget.authService != oldWidget.authService) {
       _authService = widget.authService ?? AuthService();
+    }
+    if (widget.reminderService != oldWidget.reminderService) {
+      _reminderService = widget.reminderService ?? ReminderService();
     }
   }
 
@@ -85,9 +97,20 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
         final group = groupSnapshot.data ?? widget.group;
         final groupCurrency = group.effectiveCurrency;
         final isTrip = group.kind == GroupKind.trip;
+        final isKeyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
 
         return Scaffold(
           backgroundColor: AppColors.background,
+          extendBody: true,
+          bottomNavigationBar: isKeyboardVisible
+              ? null
+              : SignedInNavBar(
+                  currentTab: AppBottomNavTab.groups,
+                  authService: _authService,
+                  groupService: _groupService,
+                  reminderService: _reminderService,
+                  onSelectRootTab: widget.onSelectRootTab,
+                ),
           appBar: AppBar(
             title: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -207,8 +230,14 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
                                 _buildRulesPendingBanner(context),
                               Expanded(
                                 child: ListView.separated(
-                                  padding:
-                                      const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                                  padding: EdgeInsets.fromLTRB(
+                                    16,
+                                    12,
+                                    16,
+                                    AppBottomNavBar.bottomScrollPadding(
+                                      context,
+                                    ),
+                                  ),
                                   itemCount: timeline.length,
                                   separatorBuilder: (_, _) =>
                                       const SizedBox(height: 8),
@@ -637,6 +666,30 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
           detail: detail,
           fullDetail: detail,
           amountBadge: amountText,
+        );
+
+      case GroupActivityType.debtOffset:
+        final names = activity.participantIds
+            .map((id) => _resolveName(group, id))
+            .toList();
+        final circleText = names.isNotEmpty
+            ? '${names.join(' → ')} → ${names.first}'
+            : 'Circular debt offset';
+        final groupsText = activity.affectedGroupNames.isNotEmpty
+            ? 'Groups: ${activity.affectedGroupNames.join(', ')}'
+            : group.name;
+        final offsetCurrency = activity.currency ?? groupCurrency;
+        final offsetBadge = activity.amount != null
+            ? formatAmount(activity.amount!, currency: offsetCurrency)
+            : null;
+        return _ActivityPresentation(
+          icon: Icons.compare_arrows,
+          accentColor: AppColors.positive,
+          headline: 'Debt offset applied',
+          detail: '$circleText · $groupsText',
+          fullDetail:
+              '$circleText\n$groupsText\nSettled by debt offset (no money transferred)',
+          amountBadge: offsetBadge,
         );
 
       case GroupActivityType.memberJoined:

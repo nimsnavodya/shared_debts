@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../models/debt.dart';
+import '../models/debt_offset_request.dart';
 import '../models/group.dart';
 import '../models/payment.dart';
 import '../models/trip_expense.dart';
@@ -11,8 +12,12 @@ import '../services/auth_service.dart';
 import '../services/group_service.dart';
 import '../services/reminder_service.dart';
 import '../theme/app_theme.dart';
+import '../utils/debt_offset_calculator.dart';
 import '../utils/formatters.dart';
 import '../utils/personal_debts_calculator.dart';
+import '../widgets/app_bottom_nav_bar.dart';
+import '../widgets/debt_offset_widgets.dart';
+import '../widgets/signed_in_nav_bar.dart';
 import 'group_details_screen.dart';
 
 /// Lists every distinct other member who shares at least one group with the
@@ -23,11 +28,13 @@ class PersonalDebtsScreen extends StatefulWidget {
     this.authService,
     this.groupService,
     this.reminderService,
+    this.onSelectRootTab,
   });
 
   final AuthService? authService;
   final GroupService? groupService;
   final ReminderService? reminderService;
+  final ValueChanged<AppBottomNavTab>? onSelectRootTab;
 
   @override
   State<PersonalDebtsScreen> createState() => _PersonalDebtsScreenState();
@@ -73,6 +80,7 @@ class _PersonalDebtsScreenState extends State<PersonalDebtsScreen> {
           authService: _authService,
           groupService: _groupService,
           reminderService: _reminderService,
+          onSelectRootTab: widget.onSelectRootTab,
         ),
       ),
     );
@@ -129,7 +137,12 @@ class _PersonalDebtsScreenState extends State<PersonalDebtsScreen> {
           }
 
           return ListView.separated(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              12,
+              16,
+              AppBottomNavBar.bottomScrollPadding(context),
+            ),
             itemCount: people.length,
             separatorBuilder: (_, _) => const SizedBox(height: 10),
             itemBuilder: (context, index) {
@@ -226,6 +239,7 @@ class PersonDebtDetailScreen extends StatefulWidget {
     this.authService,
     this.groupService,
     this.reminderService,
+    this.onSelectRootTab,
   });
 
   final String otherUserId;
@@ -233,6 +247,7 @@ class PersonDebtDetailScreen extends StatefulWidget {
   final AuthService? authService;
   final GroupService? groupService;
   final ReminderService? reminderService;
+  final ValueChanged<AppBottomNavTab>? onSelectRootTab;
 
   @override
   State<PersonDebtDetailScreen> createState() => _PersonDebtDetailScreenState();
@@ -244,11 +259,13 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
   late ReminderService _reminderService;
 
   StreamSubscription<List<Group>>? _groupsSub;
+  StreamSubscription<List<DebtOffsetRequest>>? _offsetRequestsSub;
   final Map<String, StreamSubscription<List<Debt>>> _debtSubs = {};
   final Map<String, StreamSubscription<List<Payment>>> _paymentSubs = {};
   final Map<String, StreamSubscription<List<TripExpense>>> _expenseSubs = {};
 
   List<Group> _allGroups = const [];
+  List<DebtOffsetRequest> _offsetRequests = const [];
   bool _groupsLoaded = false;
   String? _errorMessage;
 
@@ -294,6 +311,8 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
   void _clearSubscriptions() {
     _groupsSub?.cancel();
     _groupsSub = null;
+    _offsetRequestsSub?.cancel();
+    _offsetRequestsSub = null;
     for (final sub in _debtSubs.values) {
       sub.cancel();
     }
@@ -312,12 +331,27 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
     _debtsLoaded.clear();
     _paymentsLoaded.clear();
     _expensesLoaded.clear();
+    _offsetRequests = const [];
     _groupsLoaded = false;
     _errorMessage = null;
   }
 
   void _subscribeAll() {
     final userId = _effectiveUserId;
+    final initialOffsets = _groupService.getInitialDebtOffsetRequests(userId);
+    if (initialOffsets != null) {
+      _offsetRequests = initialOffsets;
+    }
+    _offsetRequestsSub = _groupService.streamDebtOffsetRequests(userId).listen(
+      (requests) {
+        if (!mounted) return;
+        setState(() {
+          _offsetRequests = requests;
+        });
+      },
+      onError: (_) {},
+    );
+
     final initialGroups = _groupService.getInitialGroups(userId);
     if (initialGroups != null) {
       _allGroups = initialGroups;
@@ -347,14 +381,17 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
 
   void _syncSharedGroupStreams(List<Group> groups) {
     final userId = _effectiveUserId;
-    final sharedGroups = groups
+    final accessibleGroups =
+        groups.where((g) => g.memberIds.contains(userId)).toList();
+    final activeIds = accessibleGroups.map((g) => g.id).toSet();
+    final sharedTripIds = accessibleGroups
         .where(
           (g) =>
-              g.memberIds.contains(userId) &&
+              g.kind == GroupKind.trip &&
               g.memberIds.contains(widget.otherUserId),
         )
-        .toList();
-    final activeIds = sharedGroups.map((g) => g.id).toSet();
+        .map((g) => g.id)
+        .toSet();
 
     for (final id in _debtSubs.keys.toList()) {
       if (!activeIds.contains(id)) {
@@ -370,7 +407,7 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
       }
     }
 
-    for (final group in sharedGroups) {
+    for (final group in accessibleGroups) {
       final id = group.id;
       if (!_debtSubs.containsKey(id)) {
         final initialDebts = _groupService.getInitialDebts(id);
@@ -420,7 +457,7 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
         );
       }
 
-      if (group.kind == GroupKind.trip) {
+      if (sharedTripIds.contains(id)) {
         if (!_expenseSubs.containsKey(id)) {
           final initialExpenses = _groupService.getInitialExpenses(id);
           if (initialExpenses != null) {
@@ -481,6 +518,7 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
           groupService: _groupService,
           authService: _authService,
           reminderService: _reminderService,
+          onSelectRootTab: widget.onSelectRootTab,
         ),
       ),
     );
@@ -491,6 +529,54 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
       _clearSubscriptions();
       _subscribeAll();
     });
+  }
+
+  Future<void> _reviewAndSendProposal(DebtOffsetProposal proposal) async {
+    final created = await showDebtOffsetProposalReviewSheet(
+      context: context,
+      proposal: proposal,
+      currentUserId: _effectiveUserId,
+      onSend: () => _groupService.createDebtOffsetRequest(
+        proposal: proposal,
+        requesterId: _effectiveUserId,
+      ),
+    );
+
+    if (!mounted || created == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Offset request sent. Waiting for both members to accept.',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _reviewPendingRequest(DebtOffsetRequest request) async {
+    final result = await showDebtOffsetRequestReviewSheet(
+      context: context,
+      request: request,
+      currentUserId: _effectiveUserId,
+      onRespond: (accept) => _groupService.respondToDebtOffsetRequest(
+        requestId: request.id,
+        userId: _effectiveUserId,
+        accept: accept,
+      ),
+      onCancelRequest: () => _groupService.cancelDebtOffsetRequest(
+        requestId: request.id,
+        userId: _effectiveUserId,
+      ),
+    );
+
+    if (!mounted || result == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(result.message),
+        backgroundColor: result.outcome == DebtOffsetActionOutcome.outdated
+            ? AppColors.warning
+            : null,
+      ),
+    );
   }
 
   @override
@@ -504,13 +590,42 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
       expensesByGroup: _expensesByGroup,
     );
 
+    final pendingRequestsForPair = _offsetRequests
+        .where(
+          (r) =>
+              r.isPending &&
+              r.participantIds.contains(_effectiveUserId) &&
+              r.participantIds.contains(widget.otherUserId),
+        )
+        .toList();
+
+    final offsetProposals = findCircularOffsetProposals(
+      currentUserId: _effectiveUserId,
+      focusOtherUserId: widget.otherUserId,
+      allGroups: _allGroups,
+      debtsByGroup: _debtsByGroup,
+      paymentsByGroup: _paymentsByGroup,
+      pendingRequests: _offsetRequests,
+    );
+
     final personName = report.person.sharedGroups.isNotEmpty
         ? report.person.firstName
         : widget.initialFirstName;
     final sharedCount = report.person.sharedGroupCount;
+    final isKeyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
 
     return Scaffold(
       backgroundColor: AppColors.background,
+      extendBody: true,
+      bottomNavigationBar: isKeyboardVisible
+          ? null
+          : SignedInNavBar(
+              currentTab: AppBottomNavTab.personalDebts,
+              authService: _authService,
+              groupService: _groupService,
+              reminderService: _reminderService,
+              onSelectRootTab: widget.onSelectRootTab,
+            ),
       appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -568,7 +683,12 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
         }
 
         return ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            12,
+            16,
+            AppBottomNavBar.bottomScrollPadding(context),
+          ),
           children: [
             if (_errorMessage != null) ...[
               Container(
@@ -653,6 +773,26 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
               ],
 
             // ---------------------------------------------------------------
+            // Circular Debt Offset Proposals & Pending Requests
+            // ---------------------------------------------------------------
+            if (pendingRequestsForPair.isNotEmpty ||
+                offsetProposals.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              for (final req in pendingRequestsForPair)
+                PendingDebtOffsetCard(
+                  request: req,
+                  currentUserId: _effectiveUserId,
+                  onReview: () => _reviewPendingRequest(req),
+                ),
+              for (final proposal in offsetProposals)
+                DebtOffsetProposalCard(
+                  proposal: proposal,
+                  currentUserId: _effectiveUserId,
+                  onReview: () => _reviewAndSendProposal(proposal),
+                ),
+            ],
+
+            // ---------------------------------------------------------------
             // Group-by-group breakdown
             // ---------------------------------------------------------------
             const SizedBox(height: 20),
@@ -680,10 +820,9 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
               )
             else
               for (int i = 0; i < report.groupBreakdowns.length; i++) ...[
-                if (i > 0) const SizedBox(height: 12),
+                if (i > 0) const SizedBox(height: 10),
                 _GroupBreakdownCard(
                   breakdown: report.groupBreakdowns[i],
-                  currentUserId: _effectiveUserId,
                   otherFirstName: personName,
                   onOpenGroup: () =>
                       _openOriginalGroup(report.groupBreakdowns[i].group),
@@ -842,65 +981,98 @@ class _DirectionRow extends StatelessWidget {
 class _GroupBreakdownCard extends StatelessWidget {
   const _GroupBreakdownCard({
     required this.breakdown,
-    required this.currentUserId,
     required this.otherFirstName,
     required this.onOpenGroup,
   });
 
   final PersonalGroupBreakdown breakdown;
-  final String currentUserId;
   final String otherFirstName;
   final VoidCallback onOpenGroup;
 
   @override
   Widget build(BuildContext context) {
     final code = breakdown.currency;
+    final String netText;
+    final Color netColor;
+    final FontWeight netWeight;
+    if (breakdown.isZeroNet) {
+      netText = 'No net balance';
+      netColor = AppColors.muted;
+      netWeight = FontWeight.w500;
+    } else if (breakdown.netAmount > 0) {
+      netText =
+          'You need to pay $otherFirstName — ${formatAmount(breakdown.netAmount, currency: code)}';
+      netColor = AppColors.negative;
+      netWeight = FontWeight.w600;
+    } else {
+      netText =
+          '$otherFirstName needs to pay you — ${formatAmount(breakdown.netAmount.abs(), currency: code)}';
+      netColor = AppColors.positive;
+      netWeight = FontWeight.w600;
+    }
 
     return Container(
       decoration: AppColors.cardDecoration(radius: 18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Group header with link to open the original group
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 12, 8, 10),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: onOpenGroup,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(
-                  child: Wrap(
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
-                    runSpacing: 4,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        breakdown.group.name,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.ink,
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppColors.subtleSurface,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          code,
-                          style: const TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.ink,
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            breakdown.group.name,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.ink,
+                            ),
                           ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.subtleSurface,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              code,
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.ink,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        netText,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: netWeight,
+                          color: netColor,
                         ),
                       ),
                     ],
                   ),
                 ),
+                const SizedBox(width: 6),
                 IconButton(
                   onPressed: onOpenGroup,
                   tooltip: 'Open group',
@@ -919,308 +1091,8 @@ class _GroupBreakdownCard extends StatelessWidget {
               ],
             ),
           ),
-
-          if (breakdown.items.isNotEmpty) ...[
-            const Divider(height: 1, color: AppColors.divider),
-            for (int i = 0; i < breakdown.items.length; i++) ...[
-              if (i > 0)
-                const Divider(
-                  height: 1,
-                  indent: 14,
-                  endIndent: 14,
-                  color: AppColors.divider,
-                ),
-              _DebtBreakdownRow(
-                item: breakdown.items[i],
-                currentUserId: currentUserId,
-                otherFirstName: otherFirstName,
-                onTap: onOpenGroup,
-              ),
-            ],
-          ],
-
-          if (breakdown.payments.isNotEmpty) ...[
-            const Divider(height: 1, color: AppColors.divider),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Payment history',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.muted,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  for (int i = 0; i < breakdown.payments.length; i++) ...[
-                    if (i > 0) const SizedBox(height: 8),
-                    _PaymentHistoryRow(
-                      payment: breakdown.payments[i],
-                      currency: code,
-                      currentUserId: currentUserId,
-                      otherFirstName: otherFirstName,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _DebtBreakdownRow extends StatelessWidget {
-  const _DebtBreakdownRow({
-    required this.item,
-    required this.currentUserId,
-    required this.otherFirstName,
-    required this.onTap,
-  });
-
-  final PersonalDebtItem item;
-  final String currentUserId;
-  final String otherFirstName;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final isYouDebtor = item.debtorId == currentUserId;
-    final directionText = isYouDebtor
-        ? 'You need to pay $otherFirstName'
-        : '$otherFirstName needs to pay you';
-
-    final Color statusBg;
-    final Color statusBorder;
-    final Color statusText;
-    if (item.isSettled) {
-      statusBg = AppColors.positiveSoft;
-      statusBorder = AppColors.positiveBorder;
-      statusText = AppColors.positive;
-    } else if (item.isPartial) {
-      statusBg = AppColors.subtleSurface;
-      statusBorder = AppColors.border;
-      statusText = AppColors.ink;
-    } else {
-      statusBg = AppColors.subtleSurface;
-      statusBorder = AppColors.border;
-      statusText = AppColors.muted;
-    }
-
-    final displayedAmount =
-        item.isPartial ? item.remainingAmount : item.originalAmount;
-    final amountText = formatAmount(
-      displayedAmount,
-      currency: item.currency,
-    );
-    final badgeText = item.isPartial
-        ? 'Partial (of ${formatAmount(item.originalAmount, currency: item.currency)})'
-        : item.statusLabel;
-
-    return Material(
-      type: MaterialType.transparency,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      directionText,
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.ink,
-                      ),
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    if (item.isExpenseShare &&
-                        item.title != null &&
-                        item.title!.trim().isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        '${item.title!.trim()} · Trip expense',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppColors.muted,
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                    if (item.note != null && item.note!.trim().isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        item.note!.trim(),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: AppColors.muted,
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    amountText,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.ink,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: statusBg,
-                      border: Border.all(color: statusBorder),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      badgeText,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                        color: statusText,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
         ),
       ),
-    );
-  }
-}
-
-class _PaymentHistoryRow extends StatelessWidget {
-  const _PaymentHistoryRow({
-    required this.payment,
-    required this.currency,
-    required this.currentUserId,
-    required this.otherFirstName,
-  });
-
-  final Payment payment;
-  final String currency;
-  final String currentUserId;
-  final String otherFirstName;
-
-  @override
-  Widget build(BuildContext context) {
-    final isYouPayer = payment.payerId == currentUserId;
-    final label = isYouPayer
-        ? 'You paid $otherFirstName'
-        : '$otherFirstName paid you';
-    final amountText = formatAmount(payment.amount, currency: currency);
-
-    final String statusLabel;
-    final Color badgeBg;
-    final Color badgeBorder;
-    final Color badgeText;
-    if (payment.isConfirmed) {
-      statusLabel = 'Confirmed';
-      badgeBg = AppColors.positiveSoft;
-      badgeBorder = AppColors.positiveBorder;
-      badgeText = AppColors.positive;
-    } else if (payment.isPending) {
-      statusLabel = 'Pending';
-      badgeBg = AppColors.warningSoft;
-      badgeBorder = AppColors.warningBorder;
-      badgeText = AppColors.warning;
-    } else {
-      statusLabel = 'Cancelled';
-      badgeBg = AppColors.subtleSurface;
-      badgeBorder = AppColors.border;
-      badgeText = AppColors.muted;
-    }
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: AppColors.ink,
-                ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              if (payment.note != null && payment.note!.trim().isNotEmpty) ...[
-                const SizedBox(height: 1),
-                Text(
-                  payment.note!.trim(),
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    color: AppColors.muted,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(width: 10),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Text(
-              amountText,
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: AppColors.ink,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
-              decoration: BoxDecoration(
-                color: badgeBg,
-                border: Border.all(color: badgeBorder),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                statusLabel,
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
-                  color: badgeText,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ],
     );
   }
 }

@@ -73,6 +73,8 @@ class PersonalDebtItem {
     required this.statusLabel,
     required this.isSettled,
     required this.isPartial,
+    this.offsetAmount = 0.0,
+    this.isSettledByOffset = false,
     this.isExpenseShare = false,
     this.title,
     this.note,
@@ -89,6 +91,8 @@ class PersonalDebtItem {
   final String statusLabel;
   final bool isSettled;
   final bool isPartial;
+  final double offsetAmount;
+  final bool isSettledByOffset;
   final bool isExpenseShare;
   final String? title;
   final String? note;
@@ -113,6 +117,17 @@ class PersonalGroupBreakdown {
   final List<Payment> payments;
   final double youNeedToPay;
   final double otherNeedsToPayYou;
+
+  /// Positive means the signed-in user needs to pay the other person in this
+  /// group; negative means the other person needs to pay the signed-in user;
+  /// zero means no net balance.
+  double get netAmount {
+    final diff = youNeedToPay - otherNeedsToPayYou;
+    if (diff.abs() < 0.005) return 0.0;
+    return double.parse(diff.toStringAsFixed(2));
+  }
+
+  bool get isZeroNet => netAmount.abs() < 0.005;
 
   bool get hasAnyRecords => items.isNotEmpty || payments.isNotEmpty;
 }
@@ -266,9 +281,11 @@ PersonalPersonReport calculatePersonalPersonReport({
           (confirmedPoolByPair[key] ?? 0.0) + payment.amount;
     }
     for (final debt in debts) {
-      if (!debt.isOpen) continue;
-      final remaining = remainingByDebtId[debt.id] ?? debt.amount;
-      final consumed = debt.amount - remaining;
+      if (!debt.isOpen && !debt.isSettledByOffset) continue;
+      final openAmt = debt.effectiveOpenAmount;
+      if (openAmt <= 0.005) continue;
+      final remaining = remainingByDebtId[debt.id] ?? openAmt;
+      final consumed = openAmt - remaining;
       if (consumed > 0.005) {
         final key = '${debt.debtorId}->${debt.creditorId}';
         final current = confirmedPoolByPair[key] ?? 0.0;
@@ -288,15 +305,18 @@ PersonalPersonReport calculatePersonalPersonReport({
               (debt.debtorId == cleanOther && debt.creditorId == cleanCurrent);
       if (!isBetweenPair) continue;
 
-      final double rawRemaining =
-          debt.isOpen ? (remainingByDebtId[debt.id] ?? debt.amount) : 0.0;
+      final double rawRemaining = debt.isOpen
+          ? (remainingByDebtId[debt.id] ?? debt.effectiveOpenAmount)
+          : 0.0;
       final bool isSettled = !debt.isOpen || allSettled || rawRemaining <= 0.005;
       final double effectiveRemaining = isSettled ? 0.0 : _cleanRound(rawRemaining);
       final bool isPartial =
           !isSettled && effectiveRemaining < debt.amount - 0.005;
 
       final String statusLabel;
-      if (isSettled) {
+      if (debt.isSettledByOffset) {
+        statusLabel = 'Settled by debt offset';
+      } else if (isSettled) {
         statusLabel = 'Settled';
       } else if (isPartial) {
         statusLabel =
@@ -325,6 +345,8 @@ PersonalPersonReport calculatePersonalPersonReport({
           statusLabel: statusLabel,
           isSettled: isSettled,
           isPartial: isPartial,
+          offsetAmount: debt.offsetAmount,
+          isSettledByOffset: debt.isSettledByOffset,
           note: debt.note,
           createdAt: debt.createdAt,
         ),

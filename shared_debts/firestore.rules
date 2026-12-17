@@ -132,8 +132,44 @@ service cloud.firestore {
                       && request.resource.data.debtorId in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds
                       && request.resource.data.creditorId in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
 
-        // Prevent edits; allow deletion only by this group's creator (for group deletion)
-        allow update: if false;
+        function validOffsetDebtUpdate() {
+          let reqId = request.resource.data.get('lastOffsetRequestId', '');
+          return isSignedIn()
+            && resource.data.status == 'open'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                 'offsetAmount', 'status', 'settledBy', 'lastOffsetRequestId', 'offsetAt'
+               ])
+            && reqId is string
+            && reqId.size() > 0
+            && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds
+            && validOffsetBatchTarget(reqId)
+            && request.resource.data.offsetAmount is number
+            && request.resource.data.offsetAmount > resource.data.get('offsetAmount', 0)
+            && request.resource.data.offsetAmount <= resource.data.amount + 0.005
+            && request.resource.data.status in ['open', 'settled_by_offset']
+            && (
+              request.resource.data.status != 'settled_by_offset'
+              || request.resource.data.get('settledBy', '') == 'debt_offset'
+            );
+        }
+
+        function validOffsetBatchTarget(reqId) {
+          let reqPath = /databases/$(database)/documents/debtOffsets/$(reqId);
+          return exists(reqPath)
+            && existsAfter(reqPath)
+            && get(reqPath).data.status == 'pending'
+            && getAfter(reqPath).data.status == 'applied'
+            && getAfter(reqPath).data.respondedBy == request.auth.uid
+            && request.auth.uid in getAfter(reqPath).data.participantIds
+            && (groupId + '/' + debtId) in get(reqPath).data.affectedDebtKeys
+            && getAfter(reqPath).data.participantIds.size() == 3
+            && getAfter(reqPath).data.approvals[getAfter(reqPath).data.participantIds[0]] == 'accepted'
+            && getAfter(reqPath).data.approvals[getAfter(reqPath).data.participantIds[1]] == 'accepted'
+            && getAfter(reqPath).data.approvals[getAfter(reqPath).data.participantIds[2]] == 'accepted';
+        }
+
+        // Prevent arbitrary edits; allow only atomic debt offset application; allow deletion only by group creator
+        allow update: if validOffsetDebtUpdate();
         allow delete: if isGroupCreator();
       }
 
@@ -289,8 +325,44 @@ service cloud.firestore {
                            request.resource.data.shares
                          );
 
-        // Prevent edits; allow deletion only by this group's creator (for group deletion)
-        allow update: if false;
+        function validOffsetDebtUpdate() {
+          let reqId = request.resource.data.get('lastOffsetRequestId', '');
+          return isSignedIn()
+            && resource.data.status == 'open'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                 'offsetAmount', 'status', 'settledBy', 'lastOffsetRequestId', 'offsetAt'
+               ])
+            && reqId is string
+            && reqId.size() > 0
+            && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds
+            && validOffsetBatchTarget(reqId)
+            && request.resource.data.offsetAmount is number
+            && request.resource.data.offsetAmount > resource.data.get('offsetAmount', 0)
+            && request.resource.data.offsetAmount <= resource.data.amount + 0.005
+            && request.resource.data.status in ['open', 'settled_by_offset']
+            && (
+              request.resource.data.status != 'settled_by_offset'
+              || request.resource.data.get('settledBy', '') == 'debt_offset'
+            );
+        }
+
+        function validOffsetBatchTarget(reqId) {
+          let reqPath = /databases/$(database)/documents/debtOffsets/$(reqId);
+          return exists(reqPath)
+            && existsAfter(reqPath)
+            && get(reqPath).data.status == 'pending'
+            && getAfter(reqPath).data.status == 'applied'
+            && getAfter(reqPath).data.respondedBy == request.auth.uid
+            && request.auth.uid in getAfter(reqPath).data.participantIds
+            && (groupId + '/' + debtId) in get(reqPath).data.affectedDebtKeys
+            && getAfter(reqPath).data.participantIds.size() == 3
+            && getAfter(reqPath).data.approvals[getAfter(reqPath).data.participantIds[0]] == 'accepted'
+            && getAfter(reqPath).data.approvals[getAfter(reqPath).data.participantIds[1]] == 'accepted'
+            && getAfter(reqPath).data.approvals[getAfter(reqPath).data.participantIds[2]] == 'accepted';
+        }
+
+        // Prevent arbitrary edits; allow only atomic debt offset application; allow deletion only by group creator
+        allow update: if validOffsetDebtUpdate();
         allow delete: if isGroupCreator();
       }
 
@@ -446,6 +518,32 @@ service cloud.firestore {
             && validMemberJoinedFields(d, getAfter(groupPath).data);
         }
 
+        function validDebtOffsetFields(d, beforeReq, afterReq) {
+          return beforeReq.status == 'pending'
+            && afterReq.status == 'applied'
+            && afterReq.respondedBy == request.auth.uid
+            && request.auth.uid in afterReq.participantIds
+            && groupId in beforeReq.groupIds
+            && d.amount == beforeReq.offsetAmount
+            && d.currency == beforeReq.currency
+            && d.participantIds == beforeReq.participantIds
+            && d.affectedGroupIds == beforeReq.groupIds;
+        }
+
+        function validDebtOffsetActivity(d) {
+          let reqPath = /databases/$(database)/documents/debtOffsets/$(d.recordId);
+          return isGroupMember()
+            && activityId == 'debt_offset_' + d.recordId
+            && d.keys().hasOnly([
+                 'groupId', 'type', 'actorId', 'recordId',
+                 'amount', 'currency', 'participantIds',
+                 'affectedGroupIds', 'affectedGroupNames', 'createdAt'
+               ])
+            && exists(reqPath)
+            && existsAfter(reqPath)
+            && validDebtOffsetFields(d, get(reqPath).data, getAfter(reqPath).data);
+        }
+
         // Only signed-in members of this group can read its activity history
         allow read: if isSignedIn() && isGroupMember();
 
@@ -463,6 +561,7 @@ service cloud.firestore {
                         || (request.resource.data.type == 'payment_requested' && validPaymentRequestedActivity(request.resource.data))
                         || (request.resource.data.type == 'payment_confirmed' && validPaymentConfirmedActivity(request.resource.data))
                         || (request.resource.data.type == 'payment_cancelled' && validPaymentCancelledActivity(request.resource.data))
+                        || (request.resource.data.type == 'debt_offset' && validDebtOffsetActivity(request.resource.data))
                         || (request.resource.data.type == 'member_joined' && validMemberJoinedActivity(request.resource.data))
                       );
 
@@ -555,6 +654,134 @@ service cloud.firestore {
                               !('updatedAt' in request.resource.data)
                               || request.resource.data.updatedAt is timestamp
                             );
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------------
+    // Debt Offsets collection – three-person circular debt offset requests
+    // ---------------------------------------------------------------------
+    match /debtOffsets/{requestId} {
+      function allThreeInGroupAt(groups, participants, index) {
+        return index >= groups.size() || (
+          groups[index] is string
+          && exists(/databases/$(database)/documents/groups/$(groups[index]))
+          && get(/databases/$(database)/documents/groups/$(groups[index])).data.memberIds.hasAll(participants)
+        );
+      }
+
+      // Only the 3 participants may read an offset request
+      allow read: if isSignedIn()
+                  && request.auth.uid in resource.data.participantIds;
+
+      // Only a signed-in participant may create a pending 3-person offset
+      // request across shared groups they all belong to. Other participants
+      // must start as 'pending'.
+      allow create: if isSignedIn()
+                    && request.resource.data.requesterId == request.auth.uid
+                    && request.resource.data.status == 'pending'
+                    && isSupportedCurrency(request.resource.data.currency)
+                    && request.resource.data.offsetAmount is number
+                    && request.resource.data.offsetAmount > 0
+                    && request.resource.data.participantIds is list
+                    && request.resource.data.participantIds.size() == 3
+                    && request.resource.data.participantIds[0] != request.resource.data.participantIds[1]
+                    && request.resource.data.participantIds[1] != request.resource.data.participantIds[2]
+                    && request.resource.data.participantIds[0] != request.resource.data.participantIds[2]
+                    && request.auth.uid in request.resource.data.participantIds
+                    && request.resource.data.approvals is map
+                    && request.resource.data.approvals.keys().toSet() == request.resource.data.participantIds.toSet()
+                    && request.resource.data.approvals[request.auth.uid] == 'accepted'
+                    && request.resource.data.approvals[
+                         request.resource.data.participantIds[0] == request.auth.uid
+                           ? request.resource.data.participantIds[1]
+                           : request.resource.data.participantIds[0]
+                       ] == 'pending'
+                    && request.resource.data.approvals[
+                         request.resource.data.participantIds[2] == request.auth.uid
+                           ? request.resource.data.participantIds[1]
+                           : request.resource.data.participantIds[2]
+                       ] == 'pending'
+                    && request.resource.data.groupIds is list
+                    && request.resource.data.groupIds.size() >= 1
+                    && request.resource.data.groupIds.size() <= 5
+                    && request.resource.data.allocations is list
+                    && request.resource.data.allocations.size() >= 3
+                    && request.resource.data.affectedDebtKeys is list
+                    && request.resource.data.affectedDebtKeys.size() >= 3
+                    && allThreeInGroupAt(request.resource.data.groupIds, request.resource.data.participantIds, 0)
+                    && allThreeInGroupAt(request.resource.data.groupIds, request.resource.data.participantIds, 1)
+                    && allThreeInGroupAt(request.resource.data.groupIds, request.resource.data.participantIds, 2)
+                    && allThreeInGroupAt(request.resource.data.groupIds, request.resource.data.participantIds, 3)
+                    && allThreeInGroupAt(request.resource.data.groupIds, request.resource.data.participantIds, 4);
+
+      function offsetCoreImmutable() {
+        return request.resource.data.currency == resource.data.currency
+          && request.resource.data.offsetAmount == resource.data.offsetAmount
+          && request.resource.data.requesterId == resource.data.requesterId
+          && request.resource.data.participantIds == resource.data.participantIds
+          && request.resource.data.groupIds == resource.data.groupIds
+          && request.resource.data.allocations == resource.data.allocations
+          && request.resource.data.affectedDebtKeys == resource.data.affectedDebtKeys;
+      }
+
+      // Updates allowed ONLY while status == 'pending':
+      // (a) A non-requester participant updates only their own approval entry
+      //     (staying 'pending', transitioning to 'applied' once all 3 accepted,
+      //     or transitioning to 'declined')
+      // (b) A participant marks a stale request 'outdated'
+      // (c) The requester cancels the request ('cancelled')
+      allow update: if isSignedIn()
+                    && resource.data.status == 'pending'
+                    && request.auth.uid in resource.data.participantIds
+                    && offsetCoreImmutable()
+                    && (
+                      (
+                        request.auth.uid != resource.data.requesterId
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                             'approvals', 'status', 'respondedBy', 'appliedAt', 'updatedAt'
+                           ])
+                        && request.resource.data.approvals is map
+                        && request.resource.data.approvals.keys().toSet() == resource.data.approvals.keys().toSet()
+                        && request.resource.data.approvals.diff(resource.data.approvals).affectedKeys().hasOnly([request.auth.uid])
+                        && resource.data.approvals[request.auth.uid] == 'pending'
+                        && (
+                          (
+                            request.resource.data.approvals[request.auth.uid] == 'accepted'
+                            && (
+                              request.resource.data.status == 'pending'
+                              || (
+                                request.resource.data.status == 'applied'
+                                && request.resource.data.respondedBy == request.auth.uid
+                                && request.resource.data.approvals[resource.data.participantIds[0]] == 'accepted'
+                                && request.resource.data.approvals[resource.data.participantIds[1]] == 'accepted'
+                                && request.resource.data.approvals[resource.data.participantIds[2]] == 'accepted'
+                              )
+                            )
+                          )
+                          || (
+                            request.resource.data.approvals[request.auth.uid] == 'declined'
+                            && request.resource.data.status == 'declined'
+                            && request.resource.data.respondedBy == request.auth.uid
+                          )
+                        )
+                      )
+                      || (
+                        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'status', 'respondedBy', 'statusReason', 'updatedAt'
+                        ])
+                        && request.resource.data.status == 'outdated'
+                        && request.resource.data.respondedBy == request.auth.uid
+                      )
+                      || (
+                        request.auth.uid == resource.data.requesterId
+                        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                          'status', 'respondedBy', 'updatedAt'
+                        ])
+                        && request.resource.data.status == 'cancelled'
+                        && request.resource.data.respondedBy == request.auth.uid
+                      )
+                    );
 
       allow delete: if false;
     }

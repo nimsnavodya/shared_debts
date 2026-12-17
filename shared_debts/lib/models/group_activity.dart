@@ -14,6 +14,7 @@ enum GroupActivityType {
   paymentRequested('payment_requested'),
   paymentConfirmed('payment_confirmed'),
   paymentCancelled('payment_cancelled'),
+  debtOffset('debt_offset'),
   memberJoined('member_joined');
 
   const GroupActivityType(this.storageValue);
@@ -27,6 +28,7 @@ enum GroupActivityType {
     switch (this) {
       case GroupActivityType.paymentConfirmed:
       case GroupActivityType.paymentCancelled:
+      case GroupActivityType.debtOffset:
         return 3;
       case GroupActivityType.paymentRequested:
         return 2;
@@ -65,9 +67,15 @@ class GroupActivity {
     this.title,
     this.participantCount,
     this.note,
+    this.currency,
+    List<String>? participantIds = const [],
+    List<String>? affectedGroupIds = const [],
+    List<String>? affectedGroupNames = const [],
     this.createdAt,
     this.isBackfilled = false,
-  });
+  })  : _participantIds = participantIds,
+        _affectedGroupIds = affectedGroupIds,
+        _affectedGroupNames = affectedGroupNames;
 
   final String id;
   final String groupId;
@@ -84,7 +92,16 @@ class GroupActivity {
   final String? title;
   final int? participantCount;
   final String? note;
+  final String? currency;
+  // Nullable backing fields keep hot-reloaded GroupActivity objects safe
+  final List<String>? _participantIds;
+  final List<String>? _affectedGroupIds;
+  final List<String>? _affectedGroupNames;
   final DateTime? createdAt;
+
+  List<String> get participantIds => _participantIds ?? const [];
+  List<String> get affectedGroupIds => _affectedGroupIds ?? const [];
+  List<String> get affectedGroupNames => _affectedGroupNames ?? const [];
 
   /// True when synthesized on the client from an existing debt, expense, or
   /// payment document created before activity logging existed.
@@ -118,6 +135,7 @@ class GroupActivity {
   Map<String, dynamic> toMap() {
     final cleanTitle = _cleanOptionalString(title);
     final cleanNote = _cleanOptionalString(note);
+    final cleanCurrency = _cleanOptionalString(currency);
 
     return {
       'groupId': groupId,
@@ -134,6 +152,11 @@ class GroupActivity {
       'title': ?cleanTitle,
       'participantCount': ?participantCount,
       'note': ?cleanNote,
+      'currency': ?cleanCurrency,
+      if (participantIds.isNotEmpty) 'participantIds': participantIds,
+      if (affectedGroupIds.isNotEmpty) 'affectedGroupIds': affectedGroupIds,
+      if (affectedGroupNames.isNotEmpty)
+        'affectedGroupNames': affectedGroupNames,
       'createdAt': createdAt != null
           ? Timestamp.fromDate(createdAt!)
           : FieldValue.serverTimestamp(),
@@ -159,6 +182,15 @@ class GroupActivity {
 
     final parsedTime = _parseTimestamp(map['createdAt']);
 
+    List<String> parseStringList(dynamic raw) {
+      if (raw is! List) return const [];
+      return raw
+          .whereType<String>()
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+    }
+
     return GroupActivity(
       id: id,
       groupId: map['groupId'] as String? ?? '',
@@ -175,6 +207,10 @@ class GroupActivity {
       title: _cleanOptionalString(map['title'] as String?),
       participantCount: participantCount,
       note: _cleanOptionalString(map['note'] as String?),
+      currency: _cleanOptionalString(map['currency'] as String?),
+      participantIds: parseStringList(map['participantIds']),
+      affectedGroupIds: parseStringList(map['affectedGroupIds']),
+      affectedGroupNames: parseStringList(map['affectedGroupNames']),
       createdAt: parsedTime ?? pendingTimestampFallback,
     );
   }
