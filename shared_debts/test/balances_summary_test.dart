@@ -9,6 +9,7 @@ import 'package:shared_debts/screens/groups_screen.dart';
 import 'package:shared_debts/services/auth_service.dart';
 import 'package:shared_debts/services/group_service.dart';
 import 'package:shared_debts/services/reminder_service.dart';
+import 'package:shared_debts/theme/app_theme.dart';
 import 'package:shared_debts/widgets/balances_summary_card.dart';
 
 void main() {
@@ -369,6 +370,18 @@ void main() {
         final lkrPainter = findActivePiePainter();
         expect(lkrPainter.payFraction, closeTo(14000 / 19000, 0.0001));
         expect(lkrPainter.receiveFraction, closeTo(5000 / 19000, 0.0001));
+        expect(lkrPainter.payColor, AppColors.ink);
+        expect(lkrPainter.receiveColor, AppColors.hint);
+        expect(lkrPainter.payColor, isNot(AppColors.negative));
+        expect(lkrPainter.receiveColor, isNot(AppColors.positive));
+        expect(
+          tester.widget<Text>(find.text('LKR 14000')).style?.color,
+          AppColors.ink,
+        );
+        expect(
+          tester.widget<Text>(find.text('LKR 5000')).style?.color,
+          AppColors.ink,
+        );
 
         // Swipe horizontally to see EUR chart (zero receive takes NO pie slice)
         await tester.drag(find.byType(PageView), const Offset(-250, 0));

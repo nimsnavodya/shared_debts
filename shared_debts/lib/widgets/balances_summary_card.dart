@@ -78,8 +78,8 @@ class BalancePieChartPainter extends CustomPainter {
   const BalancePieChartPainter({
     required this.payFraction,
     required this.receiveFraction,
-    this.payColor = AppColors.negative,
-    this.receiveColor = AppColors.positive,
+    this.payColor = AppColors.ink,
+    this.receiveColor = AppColors.hint,
     this.dividerColor = AppColors.surface,
   });
 
@@ -730,10 +730,10 @@ class _CurrencyPieChartPage extends StatelessWidget {
                     label: 'You need to pay',
                     amountText: youPayAmount,
                     dotColor: summary.youOwe > 0.005
-                        ? AppColors.negative
+                        ? AppColors.ink
                         : AppColors.border,
                     amountColor: summary.youOwe > 0.005
-                        ? AppColors.negative
+                        ? AppColors.ink
                         : AppColors.muted,
                   ),
                   const SizedBox(height: 10),
@@ -741,10 +741,10 @@ class _CurrencyPieChartPage extends StatelessWidget {
                     label: 'You will receive',
                     amountText: receiveAmount,
                     dotColor: summary.owedToYou > 0.005
-                        ? AppColors.positive
+                        ? AppColors.hint
                         : AppColors.border,
                     amountColor: summary.owedToYou > 0.005
-                        ? AppColors.positive
+                        ? AppColors.ink
                         : AppColors.muted,
                   ),
                 ],
