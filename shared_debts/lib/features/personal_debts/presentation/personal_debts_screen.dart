@@ -414,6 +414,7 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
     _offsetRequestsSub = _groupService.streamDebtOffsetRequests(userId).listen(
       (requests) {
         if (!mounted) return;
+        if (identical(_offsetRequests, requests)) return;
         _offsetRequests = requests;
         _dataVersion++;
         final loadingNow = _isLoading;
@@ -436,6 +437,11 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
     _groupsSub = _groupService.streamGroups(userId).listen(
       (groups) {
         if (!mounted) return;
+        if (_groupsLoaded &&
+            _errorMessage == null &&
+            identical(_allGroups, groups)) {
+          return;
+        }
         _allGroups = groups;
         _groupsLoaded = true;
         _errorMessage = null;
@@ -507,6 +513,9 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
         _debtSubs[id] = _groupService.streamDebts(id).listen(
           (debts) {
             if (!mounted) return;
+            if (_debtsLoaded.contains(id) && identical(_debtsByGroup[id], debts)) {
+              return;
+            }
             _debtsByGroup[id] = debts;
             _debtsLoaded.add(id);
             _onSubcollectionUpdate();
@@ -530,6 +539,10 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
         _paymentSubs[id] = _groupService.streamPayments(id).listen(
           (payments) {
             if (!mounted) return;
+            if (_paymentsLoaded.contains(id) &&
+                identical(_paymentsByGroup[id], payments)) {
+              return;
+            }
             _paymentsByGroup[id] = payments;
             _paymentsLoaded.add(id);
             _onSubcollectionUpdate();
@@ -554,6 +567,10 @@ class _PersonDebtDetailScreenState extends State<PersonDebtDetailScreen> {
           _expenseSubs[id] = _groupService.streamExpenses(id).listen(
             (expenses) {
               if (!mounted) return;
+              if (_expensesLoaded.contains(id) &&
+                  identical(_expensesByGroup[id], expenses)) {
+                return;
+              }
               _expensesByGroup[id] = expenses;
               _expensesLoaded.add(id);
               _onSubcollectionUpdate();

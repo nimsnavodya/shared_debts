@@ -374,6 +374,7 @@ class _SignedInNavBarState extends State<SignedInNavBar> {
       );
     } else if (action == 'sign_out') {
       await widget.reminderService.clearOnSignOut();
+      widget.groupService.clearCache();
       await widget.authService.signOut();
       if (!widget.isRootScreen && mounted) {
         Navigator.of(context).popUntil((route) => route.isFirst);

@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
-import 'package:timezone/data/latest.dart' as tz_data;
+import 'package:timezone/data/latest_10y.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
 import '../../../core/utils/currencies.dart';
@@ -33,11 +33,17 @@ class FlutterNotificationScheduler implements NotificationScheduler {
 
   final FlutterLocalNotificationsPlugin _plugin;
   bool _initialized = false;
+  bool _timeZonesInitialized = false;
+
+  void _ensureTimeZonesInitialized() {
+    if (_timeZonesInitialized) return;
+    tz_data.initializeTimeZones();
+    _timeZonesInitialized = true;
+  }
 
   @override
   Future<void> initialize() async {
     if (_initialized) return;
-    tz_data.initializeTimeZones();
 
     const androidSettings =
         AndroidInitializationSettings('@mipmap/ic_launcher');
@@ -91,6 +97,7 @@ class FlutterNotificationScheduler implements NotificationScheduler {
   }) async {
     await initialize();
     if (kIsWeb) return;
+    _ensureTimeZonesInitialized();
 
     const androidDetails = AndroidNotificationDetails(
       'payment_reminders',

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_debts/features/activity/models/group_activity.dart';
 import 'package:shared_debts/features/debts/models/debt.dart';
@@ -824,5 +826,137 @@ void main() {
         expect(afterBalances['bob'], -200.0);
       },
     );
+  });
+
+  group('SharedStreamCache', () {
+    test(
+      'shares a single upstream subscription and replays latest value to late listeners',
+      () async {
+        final cache = SharedStreamCache();
+        int sourceBuilds = 0;
+        int upstreamCancels = 0;
+        final source = StreamController<List<String>>(
+          onCancel: () => upstreamCancels++,
+        );
+
+        Stream<List<String>> subscribe() => cache.sharedStream<List<String>>(
+              'debts:g1',
+              () {
+                sourceBuilds++;
+                return source.stream;
+              },
+            );
+
+        expect(cache.getLatest<List<String>>('debts:g1'), isNull);
+
+        final received1 = <List<String>>[];
+        final sub1 = subscribe().listen(received1.add);
+        expect(sourceBuilds, 1);
+        expect(cache.activeEntryCount, 1);
+
+        source.add(const ['d1', 'd2']);
+        await Future<void>.delayed(Duration.zero);
+        expect(received1, [
+          ['d1', 'd2'],
+        ]);
+        expect(cache.getLatest<List<String>>('debts:g1'), ['d1', 'd2']);
+
+        final received2 = <List<String>>[];
+        final sub2 = subscribe().listen(received2.add);
+        await Future<void>.delayed(Duration.zero);
+        expect(sourceBuilds, 1);
+        expect(received2, [
+          ['d1', 'd2'],
+        ]);
+
+        source.add(const ['d1', 'd2', 'd3']);
+        await Future<void>.delayed(Duration.zero);
+        expect(received1.last, ['d1', 'd2', 'd3']);
+        expect(received2.last, ['d1', 'd2', 'd3']);
+
+        await sub1.cancel();
+        expect(upstreamCancels, 0);
+        expect(cache.activeEntryCount, 1);
+
+        await sub2.cancel();
+        expect(upstreamCancels, 1);
+        expect(cache.activeEntryCount, 0);
+        expect(cache.getLatest<List<String>>('debts:g1'), isNull);
+      },
+    );
+
+    test(
+      'propagates errors to all active subscribers and evicts entry for fresh retry',
+      () async {
+        final cache = SharedStreamCache();
+        int sourceBuilds = 0;
+        final firstSource = StreamController<String>();
+        final secondSource = StreamController<String>();
+
+        Stream<String> subscribe() => cache.sharedStream<String>('key:1', () {
+              sourceBuilds++;
+              return sourceBuilds == 1 ? firstSource.stream : secondSource.stream;
+            });
+
+        final errors1 = <Object>[];
+        final errors2 = <Object>[];
+        final sub1 = subscribe().listen((_) {}, onError: errors1.add);
+        final sub2 = subscribe().listen((_) {}, onError: errors2.add);
+        expect(sourceBuilds, 1);
+
+        firstSource.addError(StateError('permission-denied'));
+        await Future<void>.delayed(Duration.zero);
+
+        expect(errors1.single, isA<StateError>());
+        expect(errors2.single, isA<StateError>());
+        expect(cache.activeEntryCount, 0);
+        expect(cache.getLatest<String>('key:1'), isNull);
+
+        await sub1.cancel();
+        await sub2.cancel();
+
+        final retryValues = <String>[];
+        final retrySub = subscribe().listen(retryValues.add);
+        expect(sourceBuilds, 2);
+        secondSource.add('ok');
+        await Future<void>.delayed(Duration.zero);
+        expect(retryValues, ['ok']);
+
+        await retrySub.cancel();
+        await firstSource.close();
+        await secondSource.close();
+      },
+    );
+
+    test('clear() cancels active upstream and wipes cached values', () async {
+      final cache = SharedStreamCache();
+      int upstreamCancels = 0;
+      final source = StreamController<int>(
+        onCancel: () => upstreamCancels++,
+      );
+
+      final doneCompleter = Completer<void>();
+      final sub = cache.sharedStream<int>('group:g1', () => source.stream).listen(
+            (_) {},
+            onDone: () {
+              if (!doneCompleter.isCompleted) doneCompleter.complete();
+            },
+          );
+
+      source.add(42);
+      await Future<void>.delayed(Duration.zero);
+      expect(cache.getLatest<int>('group:g1'), 42);
+      expect(cache.activeEntryCount, 1);
+
+      cache.clear();
+      await doneCompleter.future;
+
+      expect(upstreamCancels, 1);
+      expect(cache.activeEntryCount, 0);
+      expect(cache.getLatest<int>('group:g1'), isNull);
+
+      await sub.cancel();
+      await source.close();
+    });
   });
 }

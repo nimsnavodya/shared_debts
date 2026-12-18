@@ -124,6 +124,13 @@ void main() {
       expect(find.text('Bob needs to pay you'), findsOneWidget);
       expect(find.text('Bus fare'), findsOneWidget);
 
+      await tester.tap(find.text('Bus fare'));
+      await tester.pumpAndSettle();
+      expect(find.text('Amount: LKR 80'), findsOneWidget);
+      expect(find.text('Note: Bus fare'), findsOneWidget);
+      Navigator.of(tester.element(find.text('Note: Bus fare'))).pop();
+      await tester.pumpAndSettle();
+
       expect(find.textContaining('raw_uid_alice_001'), findsNothing);
       expect(find.textContaining('raw_uid_bob_002'), findsNothing);
     });

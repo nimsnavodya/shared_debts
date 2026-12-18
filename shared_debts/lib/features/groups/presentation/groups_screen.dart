@@ -146,6 +146,9 @@ class _GroupsScreenState extends State<GroupsScreen>
     _defaultCurrencySub?.cancel();
     _defaultCurrencyNotifier.dispose();
     WidgetsBinding.instance.removeObserver(this);
+    if (widget.groupService == null) {
+      _groupService.clearCache();
+    }
     super.dispose();
   }
 
@@ -395,7 +398,10 @@ class _GroupsScreenState extends State<GroupsScreen>
               defaultCurrency: userDefaultCurrency,
               onOpenDefaultCurrency: () =>
                   _openDefaultCurrencySettings(userDefaultCurrency),
-              onBeforeSignOut: _reminderService.clearOnSignOut,
+              onBeforeSignOut: () async {
+                await _reminderService.clearOnSignOut();
+                _groupService.clearCache();
+              },
             );
           },
         ),

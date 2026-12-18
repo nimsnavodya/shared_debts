@@ -65,6 +65,7 @@ class _StartupGateState extends State<_StartupGate> {
   AuthService? _authService;
   Stream<User?>? _authStream;
   int _attempt = 0;
+  String? _lastSignedInUid;
 
   @override
   void initState() {
@@ -159,11 +160,18 @@ class _StartupGateState extends State<_StartupGate> {
         }
 
         final user = snapshot.data;
+        if (user?.uid != _lastSignedInUid) {
+          if (_lastSignedInUid != null) {
+            widget.groupService?.clearCache();
+          }
+          _lastSignedInUid = user?.uid;
+        }
         if (user == null) {
           return SignInScreen(authService: authService);
         }
 
         return GroupsScreen(
+          key: ValueKey(user.uid),
           authService: authService,
           groupService: widget.groupService,
           reminderService: widget.reminderService,

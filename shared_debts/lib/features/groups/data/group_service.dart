@@ -37,10 +37,149 @@ class DebtOffsetActionResult {
   final DebtOffsetRequest? request;
 }
 
+class _SharedStreamEntry<T> {
+  final List<MultiStreamController<T>> controllers = [];
+  StreamSubscription<T>? upstream;
+  bool hasValue = false;
+  T? latestValue;
+
+  void clear({required bool closeControllers}) {
+    upstream?.cancel();
+    upstream = null;
+    hasValue = false;
+    latestValue = null;
+    if (closeControllers) {
+      for (final controller in controllers.toList()) {
+        if (!controller.isClosed) {
+          controller.close();
+        }
+      }
+    }
+    controllers.clear();
+  }
+}
+
+/// Reference-counted in-memory broadcaster for live Firestore streams.
+///
+/// Shares one upstream snapshot subscription across concurrent listeners for the
+/// same resource key and replays the latest value immediately to new listeners.
+@visibleForTesting
+class SharedStreamCache {
+  final Map<String, _SharedStreamEntry<dynamic>> _entries = {};
+
+  @visibleForTesting
+  int get activeEntryCount => _entries.length;
+
+  T? getLatest<T>(String key) {
+    final entry = _entries[key];
+    if (entry == null || !entry.hasValue) return null;
+    return entry.latestValue as T;
+  }
+
+  Stream<T> sharedStream<T>(
+    String key,
+    Stream<T> Function() sourceFactory,
+  ) {
+    return Stream<T>.multi((controller) {
+      var entry = _entries[key] as _SharedStreamEntry<T>?;
+      if (entry == null) {
+        entry = _SharedStreamEntry<T>();
+        _entries[key] = entry;
+      }
+      final activeEntry = entry;
+      activeEntry.controllers.add(controller);
+
+      if (activeEntry.hasValue) {
+        controller.add(activeEntry.latestValue as T);
+      }
+
+      if (activeEntry.upstream == null) {
+        activeEntry.upstream = sourceFactory().listen(
+          (data) {
+            activeEntry.hasValue = true;
+            activeEntry.latestValue = data;
+            for (final c in activeEntry.controllers.toList()) {
+              if (!c.isClosed) {
+                c.add(data);
+              }
+            }
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            final listeners = activeEntry.controllers.toList();
+            if (identical(_entries[key], activeEntry)) {
+              _entries.remove(key);
+            }
+            activeEntry.clear(closeControllers: false);
+            for (final c in listeners) {
+              if (!c.isClosed) {
+                c.addError(error, stackTrace);
+                c.close();
+              }
+            }
+          },
+          onDone: () {
+            final listeners = activeEntry.controllers.toList();
+            if (identical(_entries[key], activeEntry)) {
+              _entries.remove(key);
+            }
+            activeEntry.clear(closeControllers: false);
+            for (final c in listeners) {
+              if (!c.isClosed) {
+                c.close();
+              }
+            }
+          },
+        );
+      }
+
+      controller.onCancel = () {
+        activeEntry.controllers.remove(controller);
+        if (activeEntry.controllers.isEmpty) {
+          if (identical(_entries[key], activeEntry)) {
+            _entries.remove(key);
+          }
+          activeEntry.clear(closeControllers: false);
+        }
+      };
+    });
+  }
+
+  void clear() {
+    final entries = _entries.values.toList();
+    _entries.clear();
+    for (final entry in entries) {
+      entry.clear(closeControllers: true);
+    }
+  }
+}
+
 class GroupService {
   GroupService({FirebaseFirestore? firestore}) : _customFirestore = firestore;
 
   final FirebaseFirestore? _customFirestore;
+  final SharedStreamCache _sharedStreamCache = SharedStreamCache();
+  String? _activeCacheUserId;
+
+  void _syncCacheUser(String? userId) {
+    final uid = userId?.trim();
+    if (_firestore == null || uid == null || uid.isEmpty || uid == 'guest_user') {
+      return;
+    }
+    if (_activeCacheUserId != null && _activeCacheUserId != uid) {
+      clearCache();
+    }
+    _activeCacheUserId = uid;
+  }
+
+  /// Clears all shared active stream subscriptions and cached snapshot data.
+  /// Must be called on sign-out or account switches.
+  void clearCache() {
+    _sharedStreamCache.clear();
+    _activeCacheUserId = null;
+    if (_firestore != null) {
+      _inMemoryDefaultCurrencies.clear();
+    }
+  }
 
   // In-memory storage for per-user default currency (defaults to LKR)
   final Map<String, String> _inMemoryDefaultCurrencies = {};
@@ -184,6 +323,17 @@ class GroupService {
     if (_firestore == null) {
       return _findInMemoryGroup(groupId);
     }
+    final direct = _sharedStreamCache.getLatest<Group?>('group:$groupId');
+    if (direct != null) return direct;
+    final uid = _activeCacheUserId;
+    if (uid != null) {
+      final groups = _sharedStreamCache.getLatest<List<Group>>('groups:$uid');
+      if (groups != null) {
+        for (final g in groups) {
+          if (g.id == groupId) return g;
+        }
+      }
+    }
     return null;
   }
 
@@ -191,10 +341,13 @@ class GroupService {
     if (groupId.trim().isEmpty) return Stream.value(null);
     final firestore = _firestore;
     if (firestore != null) {
-      return firestore.collection('groups').doc(groupId).snapshots().map((doc) {
-        if (!doc.exists || doc.data() == null) return null;
-        return Group.fromMap(doc.id, doc.data()!);
-      });
+      return _sharedStreamCache.sharedStream<Group?>(
+        'group:$groupId',
+        () => firestore.collection('groups').doc(groupId).snapshots().map((doc) {
+          if (!doc.exists || doc.data() == null) return null;
+          return Group.fromMap(doc.id, doc.data()!);
+        }),
+      );
     }
     return _getInMemoryController().stream.map((groups) {
       for (final g in groups) {
@@ -312,21 +465,25 @@ class GroupService {
       if (userId == 'guest_user') {
         return Stream.value(defaultCurrency);
       }
-      return firestore
-          .collection('users')
-          .doc(userId)
-          .snapshots()
-          .map((doc) {
-            final raw = doc.data()?['defaultCurrency'];
-            final resolved =
-                (raw is String ? normalizeCurrencyCode(raw) : null) ??
-                    defaultCurrency;
-            _inMemoryDefaultCurrencies[userId] = resolved;
-            return resolved;
-          })
-          .handleError((Object e) {
-            debugPrint('GroupService: Could not stream default currency: $e');
-          });
+      _syncCacheUser(userId);
+      return _sharedStreamCache.sharedStream<String>(
+        'defaultCurrency:$userId',
+        () => firestore
+            .collection('users')
+            .doc(userId)
+            .snapshots()
+            .map((doc) {
+              final raw = doc.data()?['defaultCurrency'];
+              final resolved =
+                  (raw is String ? normalizeCurrencyCode(raw) : null) ??
+                      defaultCurrency;
+              _inMemoryDefaultCurrencies[userId] = resolved;
+              return resolved;
+            })
+            .handleError((Object e) {
+              debugPrint('GroupService: Could not stream default currency: $e');
+            }),
+      );
     }
     return _getInMemoryDefaultCurrencyController(userId).stream;
   }
@@ -454,7 +611,9 @@ class GroupService {
         _inMemoryGroups.where((g) => g.memberIds.contains(userId)).toList(),
       );
     }
-    return null;
+    return _activeCacheUserId == userId
+        ? _sharedStreamCache.getLatest<List<Group>>('groups:$userId')
+        : null;
   }
 
   Stream<List<Group>> streamGroups(String userId) {
@@ -463,25 +622,29 @@ class GroupService {
       if (userId.isEmpty) {
         return Stream.value(const []);
       }
-      return firestore
-          .collection('groups')
-          .where('memberIds', arrayContains: userId)
-          .snapshots()
-          .map((snapshot) {
-            final groups = snapshot.docs.map((doc) {
-              return Group.fromMap(doc.id, doc.data());
-            }).toList();
+      _syncCacheUser(userId);
+      return _sharedStreamCache.sharedStream<List<Group>>(
+        'groups:$userId',
+        () => firestore
+            .collection('groups')
+            .where('memberIds', arrayContains: userId)
+            .snapshots()
+            .map((snapshot) {
+              final groups = snapshot.docs.map((doc) {
+                return Group.fromMap(doc.id, doc.data());
+              }).toList();
 
-            // Sort in memory by createdAt descending
-            groups.sort((a, b) {
-              final aTime =
-                  a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-              final bTime =
-                  b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-              return bTime.compareTo(aTime);
-            });
-            return groups;
-          });
+              // Sort in memory by createdAt descending
+              groups.sort((a, b) {
+                final aTime =
+                    a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+                final bTime =
+                    b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+                return bTime.compareTo(aTime);
+              });
+              return groups;
+            }),
+      );
     }
 
     // In-memory fallback (e.g. unit/widget tests)
@@ -857,33 +1020,36 @@ class GroupService {
     if (_firestore == null) {
       return List.unmodifiable(_inMemoryDebts[groupId] ?? const []);
     }
-    return null;
+    return _sharedStreamCache.getLatest<List<Debt>>('debts:$groupId');
   }
 
   Stream<List<Debt>> streamDebts(String groupId) {
     final firestore = _firestore;
     if (firestore != null) {
       if (groupId.isEmpty) return Stream.value(const []);
-      return firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('debts')
-          .snapshots()
-          .map((snapshot) {
-            final debts = snapshot.docs.map((doc) {
-              return Debt.fromMap(doc.id, doc.data());
-            }).toList();
+      return _sharedStreamCache.sharedStream<List<Debt>>(
+        'debts:$groupId',
+        () => firestore
+            .collection('groups')
+            .doc(groupId)
+            .collection('debts')
+            .snapshots()
+            .map((snapshot) {
+              final debts = snapshot.docs.map((doc) {
+                return Debt.fromMap(doc.id, doc.data());
+              }).toList();
 
-            // Sort in memory by createdAt descending
-            debts.sort((a, b) {
-              final aTime =
-                  a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-              final bTime =
-                  b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-              return bTime.compareTo(aTime);
-            });
-            return debts;
-          });
+              // Sort in memory by createdAt descending
+              debts.sort((a, b) {
+                final aTime =
+                    a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+                final bTime =
+                    b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+                return bTime.compareTo(aTime);
+              });
+              return debts;
+            }),
+      );
     }
 
     // In-memory fallback
@@ -1424,32 +1590,35 @@ class GroupService {
     if (_firestore == null) {
       return List.unmodifiable(_inMemoryPayments[groupId] ?? const []);
     }
-    return null;
+    return _sharedStreamCache.getLatest<List<Payment>>('payments:$groupId');
   }
 
   Stream<List<Payment>> streamPayments(String groupId) {
     final firestore = _firestore;
     if (firestore != null) {
       if (groupId.isEmpty) return Stream.value(const []);
-      return firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('payments')
-          .snapshots()
-          .map((snapshot) {
-            final payments = snapshot.docs.map((doc) {
-              return Payment.fromMap(doc.id, doc.data());
-            }).toList();
+      return _sharedStreamCache.sharedStream<List<Payment>>(
+        'payments:$groupId',
+        () => firestore
+            .collection('groups')
+            .doc(groupId)
+            .collection('payments')
+            .snapshots()
+            .map((snapshot) {
+              final payments = snapshot.docs.map((doc) {
+                return Payment.fromMap(doc.id, doc.data());
+              }).toList();
 
-            payments.sort((a, b) {
-              final aTime =
-                  a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-              final bTime =
-                  b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-              return bTime.compareTo(aTime);
-            });
-            return payments;
-          });
+              payments.sort((a, b) {
+                final aTime =
+                    a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+                final bTime =
+                    b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+                return bTime.compareTo(aTime);
+              });
+              return payments;
+            }),
+      );
     }
 
     final controller = _getInMemoryPaymentController(groupId);
@@ -1989,32 +2158,35 @@ class GroupService {
     if (_firestore == null) {
       return List.unmodifiable(_inMemoryExpenses[groupId] ?? const []);
     }
-    return null;
+    return _sharedStreamCache.getLatest<List<TripExpense>>('expenses:$groupId');
   }
 
   Stream<List<TripExpense>> streamExpenses(String groupId) {
     final firestore = _firestore;
     if (firestore != null) {
       if (groupId.isEmpty) return Stream.value(const []);
-      return firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('expenses')
-          .snapshots()
-          .map((snapshot) {
-            final expenses = snapshot.docs.map((doc) {
-              return TripExpense.fromMap(doc.id, doc.data());
-            }).toList();
+      return _sharedStreamCache.sharedStream<List<TripExpense>>(
+        'expenses:$groupId',
+        () => firestore
+            .collection('groups')
+            .doc(groupId)
+            .collection('expenses')
+            .snapshots()
+            .map((snapshot) {
+              final expenses = snapshot.docs.map((doc) {
+                return TripExpense.fromMap(doc.id, doc.data());
+              }).toList();
 
-            expenses.sort((a, b) {
-              final aTime =
-                  a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-              final bTime =
-                  b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-              return bTime.compareTo(aTime);
-            });
-            return expenses;
-          });
+              expenses.sort((a, b) {
+                final aTime =
+                    a.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+                final bTime =
+                    b.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+                return bTime.compareTo(aTime);
+              });
+              return expenses;
+            }),
+      );
     }
 
     return _getInMemoryExpenseController(groupId).stream;
@@ -2202,7 +2374,12 @@ class GroupService {
       }
       return List.unmodifiable(_inMemoryActivities[groupId] ?? const []);
     }
-    return null;
+    if (userId != null) {
+      _syncCacheUser(userId);
+    }
+    return _sharedStreamCache.getLatest<List<GroupActivity>>(
+      'activities:$groupId',
+    );
   }
 
   Stream<List<GroupActivity>> streamActivities(
@@ -2212,27 +2389,33 @@ class GroupService {
     final firestore = _firestore;
     if (firestore != null) {
       if (groupId.isEmpty) return Stream.value(const []);
-      return firestore
-          .collection('groups')
-          .doc(groupId)
-          .collection('activities')
-          .snapshots()
-          .map((snapshot) {
-            final activities = <GroupActivity>[];
-            for (final doc in snapshot.docs) {
-              final item = GroupActivity.fromMap(
-                doc.id,
-                doc.data(),
-                pendingTimestampFallback:
-                    doc.metadata.hasPendingWrites ? DateTime.now() : null,
-              );
-              if (item != null) {
-                activities.add(item);
+      if (userId != null) {
+        _syncCacheUser(userId);
+      }
+      return _sharedStreamCache.sharedStream<List<GroupActivity>>(
+        'activities:$groupId',
+        () => firestore
+            .collection('groups')
+            .doc(groupId)
+            .collection('activities')
+            .snapshots()
+            .map((snapshot) {
+              final activities = <GroupActivity>[];
+              for (final doc in snapshot.docs) {
+                final item = GroupActivity.fromMap(
+                  doc.id,
+                  doc.data(),
+                  pendingTimestampFallback:
+                      doc.metadata.hasPendingWrites ? DateTime.now() : null,
+                );
+                if (item != null) {
+                  activities.add(item);
+                }
               }
-            }
-            activities.sort(GroupActivity.compareNewestFirst);
-            return activities;
-          });
+              activities.sort(GroupActivity.compareNewestFirst);
+              return activities;
+            }),
+      );
     }
 
     if (userId != null && userId.isNotEmpty && userId != 'guest_user') {
@@ -2356,7 +2539,12 @@ class GroupService {
             .toList(),
       );
     }
-    return null;
+    if (cleanId.isEmpty) return const [];
+    return _activeCacheUserId == cleanId
+        ? _sharedStreamCache.getLatest<List<DebtOffsetRequest>>(
+            'debtOffsets:$cleanId',
+          )
+        : null;
   }
 
   Stream<List<DebtOffsetRequest>> streamDebtOffsetRequests(String userId) {
@@ -2365,21 +2553,25 @@ class GroupService {
 
     final firestore = _firestore;
     if (firestore != null) {
-      return firestore
-          .collection('debtOffsets')
-          .where('participantIds', arrayContains: cleanId)
-          .snapshots()
-          .map((snapshot) {
-            final items = snapshot.docs
-                .map((doc) => DebtOffsetRequest.fromMap(doc.id, doc.data()))
-                .toList();
-            items.sort((a, b) {
-              final aTime = a.updatedAt ?? a.createdAt ?? DateTime(0);
-              final bTime = b.updatedAt ?? b.createdAt ?? DateTime(0);
-              return bTime.compareTo(aTime);
-            });
-            return items;
-          });
+      _syncCacheUser(cleanId);
+      return _sharedStreamCache.sharedStream<List<DebtOffsetRequest>>(
+        'debtOffsets:$cleanId',
+        () => firestore
+            .collection('debtOffsets')
+            .where('participantIds', arrayContains: cleanId)
+            .snapshots()
+            .map((snapshot) {
+              final items = snapshot.docs
+                  .map((doc) => DebtOffsetRequest.fromMap(doc.id, doc.data()))
+                  .toList();
+              items.sort((a, b) {
+                final aTime = a.updatedAt ?? a.createdAt ?? DateTime(0);
+                final bTime = b.updatedAt ?? b.createdAt ?? DateTime(0);
+                return bTime.compareTo(aTime);
+              });
+              return items;
+            }),
+      );
     }
 
     return _getInMemoryOffsetController().stream.map(

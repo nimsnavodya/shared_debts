@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 
 import '../../../app/navigation/app_bottom_nav_bar.dart';
 import '../../../app/navigation/signed_in_nav_bar.dart';
@@ -40,14 +43,31 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
   late GroupService _groupService;
   late AuthService _authService;
   late ReminderService _reminderService;
-  int _retryCounter = 0;
 
-  late Stream<Group?> _groupStream;
-  late Stream<List<GroupActivity>> _activitiesStream;
-  late Stream<List<Debt>> _debtsStream;
-  late Stream<List<Payment>> _paymentsStream;
-  Stream<List<TripExpense>>? _expensesStream;
-  String? _activitiesStreamUserId;
+  late Group _group;
+  List<GroupActivity>? _activities;
+  List<Debt>? _debts;
+  List<Payment>? _payments;
+  List<TripExpense>? _expenses;
+
+  bool _hasActivities = false;
+  bool _hasDebts = false;
+  bool _hasPayments = false;
+  bool _hasExpenses = false;
+
+  Object? _activitiesError;
+  Object? _debtsError;
+  Object? _paymentsError;
+  Object? _expensesError;
+
+  StreamSubscription<Group?>? _groupSub;
+  StreamSubscription<List<GroupActivity>>? _activitiesSub;
+  StreamSubscription<List<Debt>>? _debtsSub;
+  StreamSubscription<List<Payment>>? _paymentsSub;
+  StreamSubscription<List<TripExpense>>? _expensesSub;
+  bool _isSubscribedToExpenses = false;
+  bool _isSubscribing = false;
+  String? _subscribedUserId;
 
   bool? _lastRulesPending;
   List<GroupActivity>? _lastRecordedActivities;
@@ -55,6 +75,11 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
   List<TripExpense>? _lastExpenses;
   List<Payment>? _lastPayments;
   List<GroupActivity> _cachedTimeline = const [];
+  List<_ActivityListItem?> _itemCache = const [];
+  DateTime _timelineNow = DateTime.now();
+
+  final Map<String, String> _memberLabelCache = {};
+  final Map<String, String> _memberObjectLabelCache = {};
 
   @override
   void initState() {
@@ -65,70 +90,308 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
     _initStreams();
   }
 
-  void _initStreams() {
-    final userId = _currentUser?.uid;
-    _activitiesStreamUserId = userId;
-    _groupStream = _groupService.streamGroup(widget.group.id);
-    _activitiesStream = _groupService.streamActivities(
-      widget.group.id,
-      userId: userId,
-    );
-    _debtsStream = _groupService.streamDebts(widget.group.id);
-    _paymentsStream = _groupService.streamPayments(widget.group.id);
-    _expensesStream = widget.group.kind == GroupKind.trip
-        ? _groupService.streamExpenses(widget.group.id)
-        : null;
+  @override
+  void dispose() {
+    _cancelSubscriptions();
+    super.dispose();
   }
 
-  Stream<List<GroupActivity>> _getActivitiesStream(String? userId) {
-    if (_activitiesStreamUserId != userId) {
-      _activitiesStreamUserId = userId;
-      _activitiesStream = _groupService.streamActivities(
+  void _cancelSubscriptions() {
+    _groupSub?.cancel();
+    _groupSub = null;
+    _activitiesSub?.cancel();
+    _activitiesSub = null;
+    _debtsSub?.cancel();
+    _debtsSub = null;
+    _paymentsSub?.cancel();
+    _paymentsSub = null;
+    _expensesSub?.cancel();
+    _expensesSub = null;
+    _isSubscribedToExpenses = false;
+  }
+
+  void _clearLabelCaches() {
+    _memberLabelCache.clear();
+    _memberObjectLabelCache.clear();
+  }
+
+  void _invalidateItemCache() {
+    _itemCache = List<_ActivityListItem?>.filled(_cachedTimeline.length, null);
+  }
+
+  void _initStreams() {
+    _cancelSubscriptions();
+    _isSubscribing = true;
+    try {
+      final userId = _currentUser?.uid;
+      _subscribedUserId = userId;
+      _group = _groupService.getInitialGroup(widget.group.id) ?? widget.group;
+      final isTrip = _group.kind == GroupKind.trip;
+
+      final initialActivities = _groupService.getInitialActivities(
         widget.group.id,
         userId: userId,
       );
+      _activities = initialActivities;
+      _hasActivities = initialActivities != null;
+      _activitiesError = null;
+
+      final initialDebts = _groupService.getInitialDebts(widget.group.id);
+      _debts = initialDebts;
+      _hasDebts = initialDebts != null;
+      _debtsError = null;
+
+      final initialPayments = _groupService.getInitialPayments(widget.group.id);
+      _payments = initialPayments;
+      _hasPayments = initialPayments != null;
+      _paymentsError = null;
+
+      final initialExpenses = isTrip
+          ? _groupService.getInitialExpenses(widget.group.id)
+          : const <TripExpense>[];
+      _expenses = initialExpenses;
+      _hasExpenses = !isTrip || initialExpenses != null;
+      _expensesError = null;
+
+      _clearLabelCaches();
+      _lastRulesPending = null;
+      _recomputeTimeline();
+
+      _groupSub = _groupService.streamGroup(widget.group.id).listen(
+        (nextGroup) {
+          if (!mounted) return;
+          final resolved = nextGroup ?? widget.group;
+          if (identical(_group, resolved)) return;
+          final wasTrip = _group.kind == GroupKind.trip;
+          _group = resolved;
+          final nowIsTrip = _group.kind == GroupKind.trip;
+          _clearLabelCaches();
+
+          if (nowIsTrip && !wasTrip && !_isSubscribedToExpenses) {
+            final cachedExpenses = _groupService.getInitialExpenses(_group.id);
+            _expenses = cachedExpenses;
+            _hasExpenses = cachedExpenses != null;
+            _expensesError = null;
+            _recomputeTimeline();
+            _subscribeExpenses();
+          } else if (!nowIsTrip && _isSubscribedToExpenses) {
+            _expensesSub?.cancel();
+            _expensesSub = null;
+            _isSubscribedToExpenses = false;
+            _expenses = const <TripExpense>[];
+            _hasExpenses = true;
+            _expensesError = null;
+            _recomputeTimeline();
+          } else {
+            _invalidateItemCache();
+          }
+
+          if (!_isSubscribing) {
+            setState(() {});
+          }
+        },
+        onError: (_) {
+          // Keep falling back to initial/widget group data if group stream fails.
+        },
+      );
+
+      _subscribeActivities(userId);
+
+      _debtsSub = _groupService.streamDebts(widget.group.id).listen(
+        (debts) {
+          if (!mounted) return;
+          if (_hasDebts &&
+              _debtsError == null &&
+              identical(_debts, debts)) {
+            return;
+          }
+          _debts = debts;
+          _hasDebts = true;
+          _debtsError = null;
+          _recomputeTimeline();
+          if (!_isSubscribing) {
+            setState(() {});
+          }
+        },
+        onError: (Object error) {
+          if (!mounted) return;
+          _hasDebts = true;
+          _debtsError = error;
+          _recomputeTimeline();
+          if (!_isSubscribing) {
+            setState(() {});
+          }
+        },
+      );
+
+      _paymentsSub = _groupService.streamPayments(widget.group.id).listen(
+        (payments) {
+          if (!mounted) return;
+          if (_hasPayments &&
+              _paymentsError == null &&
+              identical(_payments, payments)) {
+            return;
+          }
+          _payments = payments;
+          _hasPayments = true;
+          _paymentsError = null;
+          _recomputeTimeline();
+          if (!_isSubscribing) {
+            setState(() {});
+          }
+        },
+        onError: (Object error) {
+          if (!mounted) return;
+          _hasPayments = true;
+          _paymentsError = error;
+          _recomputeTimeline();
+          if (!_isSubscribing) {
+            setState(() {});
+          }
+        },
+      );
+
+      if (isTrip) {
+        _subscribeExpenses();
+      }
+    } finally {
+      _isSubscribing = false;
     }
-    return _activitiesStream;
   }
 
-  Stream<List<TripExpense>> _getExpensesStream(bool isTrip) {
-    if (!isTrip) {
-      return _expensesStream ??= Stream.value(const <TripExpense>[]);
-    }
-    return _expensesStream ??= _groupService.streamExpenses(widget.group.id);
+  void _subscribeActivities(String? userId) {
+    _activitiesSub?.cancel();
+    _subscribedUserId = userId;
+    _activitiesSub = _groupService
+        .streamActivities(widget.group.id, userId: userId)
+        .listen(
+      (activities) {
+        if (!mounted) return;
+        if (_hasActivities &&
+            _activitiesError == null &&
+            identical(_activities, activities)) {
+          return;
+        }
+        _activities = activities;
+        _hasActivities = true;
+        _activitiesError = null;
+        _recomputeTimeline();
+        if (!_isSubscribing) {
+          setState(() {});
+        }
+      },
+      onError: (Object error) {
+        if (!mounted) return;
+        _hasActivities = true;
+        _activitiesError = error;
+        _recomputeTimeline();
+        if (!_isSubscribing) {
+          setState(() {});
+        }
+      },
+    );
   }
 
-  List<GroupActivity> _getTimeline({
-    required bool isActivityRulesPending,
-    required List<GroupActivity> recordedActivities,
-    required List<Debt> debts,
-    required List<TripExpense> expenses,
-    required List<Payment> payments,
-  }) {
-    if (_lastRulesPending == isActivityRulesPending &&
+  void _subscribeExpenses() {
+    _expensesSub?.cancel();
+    _isSubscribedToExpenses = true;
+    _expensesSub = _groupService.streamExpenses(_group.id).listen(
+      (expenses) {
+        if (!mounted) return;
+        if (_hasExpenses &&
+            _expensesError == null &&
+            identical(_expenses, expenses)) {
+          return;
+        }
+        _expenses = expenses;
+        _hasExpenses = true;
+        _expensesError = null;
+        _recomputeTimeline();
+        if (!_isSubscribing) {
+          setState(() {});
+        }
+      },
+      onError: (Object error) {
+        if (!mounted) return;
+        _hasExpenses = true;
+        _expensesError = error;
+        _recomputeTimeline();
+        if (!_isSubscribing) {
+          setState(() {});
+        }
+      },
+    );
+  }
+
+  bool get _isActivityRulesPending {
+    final sourceError = _debtsError ?? _paymentsError ?? _expensesError;
+    final activityError = _activitiesError;
+    return activityError is FirebaseException &&
+        activityError.code == 'permission-denied' &&
+        sourceError == null;
+  }
+
+  void _recomputeTimeline() {
+    final isTrip = _group.kind == GroupKind.trip;
+    final isRulesPending = _isActivityRulesPending;
+    final recordedActivities = _activities ?? const <GroupActivity>[];
+    final debts = _debts ?? const <Debt>[];
+    final expenses =
+        isTrip ? (_expenses ?? const <TripExpense>[]) : const <TripExpense>[];
+    final payments = _payments ?? const <Payment>[];
+
+    if (_lastRulesPending == isRulesPending &&
         identical(_lastRecordedActivities, recordedActivities) &&
         identical(_lastDebts, debts) &&
         identical(_lastExpenses, expenses) &&
         identical(_lastPayments, payments)) {
-      return _cachedTimeline;
+      return;
     }
-    _lastRulesPending = isActivityRulesPending;
+
+    _lastRulesPending = isRulesPending;
     _lastRecordedActivities = recordedActivities;
     _lastDebts = debts;
     _lastExpenses = expenses;
     _lastPayments = payments;
+    _timelineNow = (widget.now?.call() ?? DateTime.now()).toLocal();
     _cachedTimeline = GroupActivity.buildTimeline(
-      recordedActivities: isActivityRulesPending ? const [] : recordedActivities,
+      recordedActivities: isRulesPending ? const [] : recordedActivities,
       debts: debts,
       expenses: expenses,
       payments: payments,
     );
-    return _cachedTimeline;
+    _invalidateItemCache();
+  }
+
+  _ActivityListItem _getListItem(int index) {
+    final existing = _itemCache[index];
+    if (existing != null) return existing;
+
+    final activity = _cachedTimeline[index];
+    final style = _styleForActivity(
+      _group,
+      activity,
+      _group.effectiveCurrency,
+    );
+    final timeLabel = formatActivityTimestamp(
+      activity.createdAt,
+      now: _timelineNow,
+    );
+    final rawNote = activity.note?.trim();
+    final trimmedNote =
+        (rawNote != null && rawNote.isNotEmpty) ? rawNote : null;
+    final built = _ActivityListItem(
+      activity: activity,
+      style: style,
+      timeLabel: timeLabel,
+      trimmedNote: trimmedNote,
+    );
+    _itemCache[index] = built;
+    return built;
   }
 
   void _retry() {
     setState(() {
-      _retryCounter++;
       _initStreams();
     });
   }
@@ -149,6 +412,33 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
     }
     if (reinit) {
       _initStreams();
+      return;
+    }
+    if (widget.now != oldWidget.now) {
+      _timelineNow = (widget.now?.call() ?? DateTime.now()).toLocal();
+      _invalidateItemCache();
+    }
+    final nextUserId = _currentUser?.uid;
+    if (nextUserId != _subscribedUserId) {
+      _clearLabelCaches();
+      _invalidateItemCache();
+      final cachedActivities = _groupService.getInitialActivities(
+        widget.group.id,
+        userId: nextUserId,
+      );
+      _activities = cachedActivities;
+      _hasActivities = cachedActivities != null;
+      _activitiesError = null;
+      _recomputeTimeline();
+      _isSubscribing = true;
+      try {
+        _subscribeActivities(nextUserId);
+      } finally {
+        _isSubscribing = false;
+      }
+    } else if (widget.authService != oldWidget.authService) {
+      _clearLabelCaches();
+      _invalidateItemCache();
     }
   }
 
@@ -160,195 +450,134 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
   }
 
   String _resolveName(Group group, String? memberId) {
-    if (memberId == null || memberId.trim().isEmpty) {
-      return 'Member';
-    }
-    return formatMemberLabel(
-      memberId: memberId,
+    if (memberId == null) return 'Member';
+    final cleanId = memberId.trim();
+    if (cleanId.isEmpty) return 'Member';
+    return _memberLabelCache[cleanId] ??= formatMemberLabel(
+      memberId: cleanId,
       group: group,
       currentUser: _currentUser,
     );
   }
 
   String _resolveObjectName(Group group, String? memberId) {
-    return _isCurrentUser(memberId) ? 'you' : _resolveName(group, memberId);
+    if (_isCurrentUser(memberId)) return 'you';
+    if (memberId == null) return 'Member';
+    final cleanId = memberId.trim();
+    if (cleanId.isEmpty) return 'Member';
+    return _memberObjectLabelCache[cleanId] ??= _resolveName(group, cleanId);
+  }
+
+  Widget _buildBody(BuildContext context) {
+    final isTrip = _group.kind == GroupKind.trip;
+    final sourceError = _debtsError ?? _paymentsError ?? _expensesError;
+    final activityError = _activitiesError;
+    final isActivityRulesPending = _isActivityRulesPending;
+    final error = sourceError ?? (isActivityRulesPending ? null : activityError);
+
+    if (error != null) {
+      return _buildErrorState(context, error);
+    }
+
+    final isLoading = (!isActivityRulesPending && !_hasActivities) ||
+        !_hasDebts ||
+        !_hasPayments ||
+        (isTrip && !_hasExpenses);
+
+    if (isLoading) {
+      return const Center(
+        child: CircularProgressIndicator(color: AppColors.ink),
+      );
+    }
+
+    final timeline = _cachedTimeline;
+    if (timeline.isEmpty) {
+      return Column(
+        children: [
+          if (isActivityRulesPending) _buildRulesPendingBanner(context),
+          Expanded(child: _buildEmptyState(context)),
+        ],
+      );
+    }
+
+    final bottomPadding = AppBottomNavBar.bottomScrollPadding(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (isActivityRulesPending) _buildRulesPendingBanner(context),
+        Expanded(
+          child: ListView.builder(
+            padding: EdgeInsets.fromLTRB(16, 12, 16, bottomPadding),
+            scrollCacheExtent: const ScrollCacheExtent.pixels(0),
+            addAutomaticKeepAlives: false,
+            itemCount: timeline.length,
+            itemBuilder: (context, index) {
+              final item = _getListItem(index);
+              final card = _ActivityCard(
+                item: item,
+                onTap: () => _showActivityDetails(
+                  context,
+                  item.activity,
+                  item.style,
+                  item.timeLabel,
+                ),
+              );
+              if (index == timeline.length - 1) return card;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: card,
+              );
+            },
+          ),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final currentUserId = _currentUser?.uid;
+    final isKeyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
 
-    return StreamBuilder<Group?>(
-      key: ValueKey('activity_group_${widget.group.id}_$_retryCounter'),
-      initialData:
-          _groupService.getInitialGroup(widget.group.id) ?? widget.group,
-      stream: _groupStream,
-      builder: (context, groupSnapshot) {
-        final group = groupSnapshot.data ?? widget.group;
-        final groupCurrency = group.effectiveCurrency;
-        final isTrip = group.kind == GroupKind.trip;
-        final isKeyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
-
-        return Scaffold(
-          backgroundColor: AppColors.background,
-          extendBody: true,
-          bottomNavigationBar: isKeyboardVisible
-              ? null
-              : SignedInNavBar(
-                  currentTab: AppBottomNavTab.groups,
-                  authService: _authService,
-                  groupService: _groupService,
-                  reminderService: _reminderService,
-                  onSelectRootTab: widget.onSelectRootTab,
-                ),
-          appBar: AppBar(
-            title: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Activity',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.ink,
-                    letterSpacing: -0.3,
-                  ),
-                ),
-                Text(
-                  group.name,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: AppColors.muted,
-                    fontWeight: FontWeight.w400,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
+    return Scaffold(
+      backgroundColor: AppColors.background,
+      extendBody: true,
+      bottomNavigationBar: isKeyboardVisible
+          ? null
+          : SignedInNavBar(
+              currentTab: AppBottomNavTab.groups,
+              authService: _authService,
+              groupService: _groupService,
+              reminderService: _reminderService,
+              onSelectRootTab: widget.onSelectRootTab,
             ),
-          ),
-          body: StreamBuilder<List<GroupActivity>>(
-            key: ValueKey('activities_${group.id}_$_retryCounter'),
-            initialData: _groupService.getInitialActivities(
-              group.id,
-              userId: currentUserId,
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Activity',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: AppColors.ink,
+                letterSpacing: -0.3,
+              ),
             ),
-            stream: _getActivitiesStream(currentUserId),
-            builder: (context, activitySnapshot) {
-              return StreamBuilder<List<Debt>>(
-                initialData: _groupService.getInitialDebts(group.id),
-                stream: _debtsStream,
-                builder: (context, debtSnapshot) {
-                  return StreamBuilder<List<Payment>>(
-                    initialData: _groupService.getInitialPayments(group.id),
-                    stream: _paymentsStream,
-                    builder: (context, paymentSnapshot) {
-                      return StreamBuilder<List<TripExpense>>(
-                        initialData: isTrip
-                            ? _groupService.getInitialExpenses(group.id)
-                            : const <TripExpense>[],
-                        stream: _getExpensesStream(isTrip),
-                        builder: (context, expenseSnapshot) {
-                          final sourceError = debtSnapshot.error ??
-                              paymentSnapshot.error ??
-                              expenseSnapshot.error;
-                          final activityError = activitySnapshot.error;
-                          final isActivityRulesPending =
-                              activityError is FirebaseException &&
-                                  activityError.code == 'permission-denied' &&
-                                  sourceError == null;
-
-                          final error = sourceError ??
-                              (isActivityRulesPending ? null : activityError);
-
-                          if (error != null) {
-                            return _buildErrorState(context, error);
-                          }
-
-                          final isLoading = (!isActivityRulesPending &&
-                                  activitySnapshot.connectionState ==
-                                      ConnectionState.waiting &&
-                                  !activitySnapshot.hasData) ||
-                              (debtSnapshot.connectionState ==
-                                      ConnectionState.waiting &&
-                                  !debtSnapshot.hasData) ||
-                              (paymentSnapshot.connectionState ==
-                                      ConnectionState.waiting &&
-                                  !paymentSnapshot.hasData) ||
-                              (isTrip &&
-                                  expenseSnapshot.connectionState ==
-                                      ConnectionState.waiting &&
-                                  !expenseSnapshot.hasData);
-
-                          if (isLoading) {
-                            return const Center(
-                              child: CircularProgressIndicator(
-                                color: AppColors.ink,
-                              ),
-                            );
-                          }
-
-                          final timeline = _getTimeline(
-                            isActivityRulesPending: isActivityRulesPending,
-                            recordedActivities:
-                                activitySnapshot.data ?? const [],
-                            debts: debtSnapshot.data ?? const [],
-                            expenses: isTrip
-                                ? (expenseSnapshot.data ?? const [])
-                                : const [],
-                            payments: paymentSnapshot.data ?? const [],
-                          );
-
-                          if (timeline.isEmpty) {
-                            return Column(
-                              children: [
-                                if (isActivityRulesPending)
-                                  _buildRulesPendingBanner(context),
-                                Expanded(child: _buildEmptyState(context)),
-                              ],
-                            );
-                          }
-
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              if (isActivityRulesPending)
-                                _buildRulesPendingBanner(context),
-                              Expanded(
-                                child: ListView.separated(
-                                  padding: EdgeInsets.fromLTRB(
-                                    16,
-                                    12,
-                                    16,
-                                    AppBottomNavBar.bottomScrollPadding(
-                                      context,
-                                    ),
-                                  ),
-                                  itemCount: timeline.length,
-                                  separatorBuilder: (_, _) =>
-                                      const SizedBox(height: 8),
-                                  itemBuilder: (context, index) {
-                                    return _buildActivityCard(
-                                      context,
-                                      group,
-                                      timeline[index],
-                                      groupCurrency,
-                                    );
-                                  },
-                                ),
-                              ),
-                            ],
-                          );
-                        },
-                      );
-                    },
-                  );
-                },
-              );
-            },
-          ),
-        );
-      },
+            Text(
+              _group.name,
+              style: const TextStyle(
+                fontSize: 12,
+                color: AppColors.muted,
+                fontWeight: FontWeight.w400,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+      body: _buildBody(context),
     );
   }
 
@@ -550,124 +779,7 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
     );
   }
 
-  Widget _buildActivityCard(
-    BuildContext context,
-    Group group,
-    GroupActivity activity,
-    String groupCurrency,
-  ) {
-    final style = _styleForActivity(context, group, activity, groupCurrency);
-    final timeLabel = formatActivityTimestamp(
-      activity.createdAt,
-      now: widget.now?.call(),
-    );
-
-    return Container(
-      decoration: AppColors.cardDecoration(radius: 16),
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: () => _showActivityDetails(context, activity, style, timeLabel),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: AppColors.subtleSurface,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(
-                    style.icon,
-                    size: 17,
-                    color: style.accentColor,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              style.headline,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                                fontSize: 13.5,
-                                color: AppColors.ink,
-                              ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          if (style.amountBadge != null) ...[
-                            const SizedBox(width: 8),
-                            Text(
-                              style.amountBadge!,
-                              style: TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13.5,
-                                color: style.accentColor,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      if (style.detail.isNotEmpty) ...[
-                        const SizedBox(height: 3),
-                        Text(
-                          style.detail,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: AppColors.muted,
-                          ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                      const SizedBox(height: 2),
-                      Text(
-                        timeLabel,
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          color: AppColors.muted,
-                        ),
-                      ),
-                      if (activity.note != null &&
-                          activity.note!.trim().isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          activity.note!.trim(),
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            fontStyle: FontStyle.italic,
-                            color: AppColors.muted,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   _ActivityPresentation _styleForActivity(
-    BuildContext context,
     Group group,
     GroupActivity activity,
     String groupCurrency,
@@ -788,6 +900,172 @@ class _GroupActivityScreenState extends State<GroupActivityScreen> {
           amountBadge: null,
         );
     }
+  }
+}
+
+class _ActivityListItem {
+  const _ActivityListItem({
+    required this.activity,
+    required this.style,
+    required this.timeLabel,
+    required this.trimmedNote,
+  });
+
+  final GroupActivity activity;
+  final _ActivityPresentation style;
+  final String timeLabel;
+  final String? trimmedNote;
+}
+
+class _ActivityCard extends StatelessWidget {
+  const _ActivityCard({
+    required this.item,
+    required this.onTap,
+  });
+
+  final _ActivityListItem item;
+  final VoidCallback onTap;
+
+  static final BoxDecoration _cardDecoration = AppColors.cardDecoration(
+    radius: 16,
+  );
+  static const BoxDecoration _iconBoxDecoration = BoxDecoration(
+    color: AppColors.subtleSurface,
+    borderRadius: BorderRadius.all(Radius.circular(10)),
+  );
+  static const EdgeInsets _cardPadding = EdgeInsets.symmetric(
+    horizontal: 14,
+    vertical: 11,
+  );
+  static const TextStyle _headlineStyle = TextStyle(
+    fontWeight: FontWeight.w600,
+    fontSize: 13.5,
+    color: AppColors.ink,
+  );
+  static const TextStyle _detailStyle = TextStyle(
+    fontSize: 12,
+    color: AppColors.muted,
+  );
+  static const TextStyle _timeStyle = TextStyle(
+    fontSize: 11.5,
+    color: AppColors.muted,
+  );
+  static const TextStyle _noteStyle = TextStyle(
+    fontSize: 11.5,
+    fontStyle: FontStyle.italic,
+    color: AppColors.muted,
+  );
+  static const TextStyle _amountInkStyle = TextStyle(
+    fontWeight: FontWeight.w700,
+    fontSize: 13.5,
+    color: AppColors.ink,
+  );
+  static const TextStyle _amountPositiveStyle = TextStyle(
+    fontWeight: FontWeight.w700,
+    fontSize: 13.5,
+    color: AppColors.positive,
+  );
+  static const TextStyle _amountMutedStyle = TextStyle(
+    fontWeight: FontWeight.w700,
+    fontSize: 13.5,
+    color: AppColors.muted,
+  );
+
+  static TextStyle _amountStyleFor(Color accentColor) {
+    if (accentColor == AppColors.ink) return _amountInkStyle;
+    if (accentColor == AppColors.positive) return _amountPositiveStyle;
+    if (accentColor == AppColors.muted) return _amountMutedStyle;
+    return TextStyle(
+      fontWeight: FontWeight.w700,
+      fontSize: 13.5,
+      color: accentColor,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final style = item.style;
+    final amountBadge = style.amountBadge;
+    final trimmedNote = item.trimmedNote;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: DecoratedBox(
+        decoration: _cardDecoration,
+        child: Padding(
+          padding: _cardPadding,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              SizedBox(
+                width: 34,
+                height: 34,
+                child: DecoratedBox(
+                  decoration: _iconBoxDecoration,
+                  child: Center(
+                    child: Icon(
+                      style.icon,
+                      size: 17,
+                      color: style.accentColor,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            style.headline,
+                            style: _headlineStyle,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (amountBadge != null) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            amountBadge,
+                            style: _amountStyleFor(style.accentColor),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (style.detail.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        style.detail,
+                        style: _detailStyle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                    const SizedBox(height: 2),
+                    Text(item.timeLabel, style: _timeStyle),
+                    if (trimmedNote != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        trimmedNote,
+                        style: _noteStyle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
