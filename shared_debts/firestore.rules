@@ -850,21 +850,6 @@ service cloud.firestore {
                     );
 
       allow delete: if false;
-
-      // Private FCM device tokens for multi-device push notifications (owner-only).
-      match /deviceTokens/{tokenId} {
-        allow read, delete: if isSignedIn() && request.auth.uid == userId;
-        allow create, update: if isSignedIn()
-                              && request.auth.uid == userId
-                              && request.resource.data.keys().hasOnly([
-                                   'token', 'platform', 'updatedAt'
-                                 ])
-                              && request.resource.data.token is string
-                              && request.resource.data.token.size() >= 10
-                              && request.resource.data.token.size() <= 4096
-                              && request.resource.data.platform in ['android', 'ios', 'web', 'macos']
-                              && request.resource.data.updatedAt == request.time;
-      }
     }
   }
 }
