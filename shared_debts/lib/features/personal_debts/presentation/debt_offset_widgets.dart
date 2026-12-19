@@ -553,7 +553,7 @@ Future<DebtOffsetRequest?> showDebtOffsetProposalReviewSheet({
 }
 
 /// Shows a full review sheet for an existing [DebtOffsetRequest], allowing:
-/// - Pending recipients to Accept or Decline
+/// - Pending recipients to Accept or Reject
 /// - The requester to Cancel while still pending
 Future<DebtOffsetActionResult?> showDebtOffsetRequestReviewSheet({
   required BuildContext context,
@@ -758,7 +758,7 @@ Future<DebtOffsetActionResult?> showDebtOffsetRequestReviewSheet({
                           child: OutlinedButton(
                             onPressed:
                                 isBusy ? null : () => runAction(() => onRespond(false)),
-                            child: const Text('Decline'),
+                            child: const Text('Reject'),
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -843,8 +843,9 @@ class _ApprovalStatusBadge extends StatelessWidget {
       bg = AppColors.positiveSoft;
       border = AppColors.positiveBorder;
       fg = AppColors.positive;
-    } else if (approval == DebtOffsetApproval.declined) {
-      label = 'Declined';
+    } else if (approval == DebtOffsetApproval.rejected ||
+        approval == DebtOffsetApproval.declined) {
+      label = 'Rejected';
       bg = AppColors.negativeSoft;
       border = AppColors.negativeBorder;
       fg = AppColors.negative;

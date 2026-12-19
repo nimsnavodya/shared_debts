@@ -31,6 +31,8 @@ class GroupDetailsScreen extends StatefulWidget {
     this.authService,
     this.reminderService,
     this.onSelectRootTab,
+    this.initialPaymentId,
+    this.initialDebtId,
   });
 
   final Group group;
@@ -38,6 +40,8 @@ class GroupDetailsScreen extends StatefulWidget {
   final AuthService? authService;
   final ReminderService? reminderService;
   final ValueChanged<AppBottomNavTab>? onSelectRootTab;
+  final String? initialPaymentId;
+  final String? initialDebtId;
 
   @override
   State<GroupDetailsScreen> createState() => _GroupDetailsScreenState();
@@ -49,6 +53,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
   late ReminderService _reminderService;
   String? _lastSyncedNameSignature;
   String? _lastReminderRefreshSignature;
+  bool _handledInitialTarget = false;
   int _retryCounter = 0;
 
   late Stream<Group?> _groupStream;
@@ -417,7 +422,18 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
         context: context,
         builder: (_) => AlertDialog(
           title: const Text('Invitation Token'),
-          content: SelectableText(token),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectableText(token),
+              const SizedBox(height: 10),
+              const Text(
+                'Valid for 24 hours. Multiple people can join with this token.',
+                style: TextStyle(fontSize: 12.5, color: AppColors.muted),
+              ),
+            ],
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
@@ -685,6 +701,17 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                       final allSettled = _cachedAllSettled;
                       final pendingPayments = _cachedPendingPayments;
                       final historyPayments = _cachedHistoryPayments;
+
+                      if (!_handledInitialTarget &&
+                          (widget.initialPaymentId != null ||
+                              widget.initialDebtId != null)) {
+                        _maybeOpenInitialTarget(
+                          debts: debts,
+                          payments: payments,
+                          remainingByDebtId: remainingByDebtId,
+                          allSettled: allSettled,
+                        );
+                      }
 
                       final currentUid = _currentUser?.uid;
                       if (currentUid != null && currentUid.isNotEmpty) {
@@ -1211,7 +1238,12 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                             final debt = debts[index];
                             final remaining =
                                 remainingByDebtId[debt.id] ?? debt.amount;
-                            return _buildDebtCard(debt, remaining, allSettled);
+                            return _buildDebtCard(
+                              debt,
+                              remaining,
+                              allSettled,
+                              payments,
+                            );
                           },
                           childCount: debts.length,
                         ),
@@ -1547,7 +1579,257 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     _showDetailSheet(title: expense.title, rows: rows);
   }
 
-  void _showDebtDetails(Debt debt, double remaining, String statusLabel) {
+  void _maybeOpenInitialTarget({
+    required List<Debt> debts,
+    required List<Payment> payments,
+    required Map<String, double> remainingByDebtId,
+    required bool allSettled,
+  }) {
+    final targetPaymentId = widget.initialPaymentId;
+    if (targetPaymentId != null && targetPaymentId.isNotEmpty) {
+      for (final p in payments) {
+        if (p.id == targetPaymentId) {
+          _handledInitialTarget = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            if (p.isPending) {
+              _showPendingPaymentSheet(p);
+            } else {
+              _showPaymentDetails(p);
+            }
+          });
+          return;
+        }
+      }
+    }
+
+    final targetDebtId = widget.initialDebtId;
+    if (targetDebtId != null && targetDebtId.isNotEmpty) {
+      for (final d in debts) {
+        if (d.id == targetDebtId) {
+          _handledInitialTarget = true;
+          final remaining = remainingByDebtId[d.id] ?? d.amount;
+          final isSettled = !d.isOpen || allSettled || remaining <= 0.005;
+          final isPartial = !isSettled && remaining < d.amount - 0.005;
+          final statusLabel = d.isSettledByOffset
+              ? 'Settled by debt offset'
+              : isSettled
+                  ? 'Settled'
+                  : isPartial
+                      ? 'Partial (${_formatAmount(remaining)} left)'
+                      : 'Open';
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            _showDebtDetails(d, remaining, statusLabel, payments);
+          });
+          return;
+        }
+      }
+    }
+  }
+
+  void _showPendingPaymentSheet(Payment payment) {
+    final payer = _formatMemberLabel(payment.payerId);
+    final recipient = _formatMemberLabel(payment.recipientId);
+    final uid = _currentUser?.uid;
+    final isRecipient = uid == payment.recipientId;
+    final isPayer = uid == payment.payerId;
+
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Payment request',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.ink,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '$payer → $recipient: ${_formatAmount(payment.amount)}',
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.ink,
+                ),
+              ),
+              if (payment.note != null && payment.note!.trim().isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  payment.note!.trim(),
+                  style: const TextStyle(fontSize: 13.5, color: AppColors.muted),
+                ),
+              ],
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  if (isPayer)
+                    TextButton(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _cancelPayment(payment);
+                      },
+                      child: const Text('Cancel'),
+                    ),
+                  if (isRecipient)
+                    FilledButton(
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _confirmPayment(payment);
+                      },
+                      child: const Text('Confirm'),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Payment> _linkedPendingPaymentsForDebt(
+    Debt debt,
+    List<Payment> payments,
+  ) {
+    return payments
+        .where(
+          (p) =>
+              p.isPending &&
+              (p.debtId == debt.id ||
+                  (p.debtId == null &&
+                      p.payerId == debt.debtorId &&
+                      p.recipientId == debt.creditorId)),
+        )
+        .toList();
+  }
+
+  bool _canDeleteDebt(Debt debt, double remaining, List<Payment> payments) {
+    final uid = _currentUser?.uid;
+    if (uid == null || uid.isEmpty) return false;
+    final group = _activeGroup.id.isNotEmpty ? _activeGroup : widget.group;
+    final isAuthorized = uid == debt.creatorId || uid == group.creatorId;
+    if (!isAuthorized) return false;
+    if (!debt.isOpen || debt.hasOffset || debt.hasConfirmedPayment) return false;
+    if ((remaining - debt.effectiveOpenAmount).abs() > 0.005) return false;
+    if (payments.any((p) => p.isConfirmed && p.debtId == debt.id)) return false;
+    return true;
+  }
+
+  Future<void> _confirmAndDeleteDebt(Debt debt, List<Payment> payments) async {
+    final userId = _currentUser?.uid;
+    if (userId == null || userId.isEmpty) return;
+
+    final linkedPending = _linkedPendingPaymentsForDebt(debt, payments);
+    final summary = _formatNeedsToPaySentence(debt.debtorId, debt.creditorId);
+    final amountText = _formatAmount(debt.amount);
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete debt?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '$summary — $amountText',
+              style: const TextStyle(
+                fontWeight: FontWeight.w700,
+                color: AppColors.ink,
+              ),
+            ),
+            if (debt.note != null && debt.note!.trim().isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Note: ${debt.note!.trim()}',
+                style: const TextStyle(fontSize: 13.5, color: AppColors.muted),
+              ),
+            ],
+            const SizedBox(height: 10),
+            const Text(
+              'This permanently removes the debt. Confirmed payment history is never deleted.',
+              style: TextStyle(fontSize: 13, color: AppColors.muted),
+            ),
+            if (linkedPending.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                '${linkedPending.length} pending payment '
+                '${linkedPending.length == 1 ? 'request' : 'requests'} '
+                'linked to this debt will be cancelled.',
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.warning,
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.negative,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Delete debt'),
+          ),
+        ],
+      ),
+    );
+
+    if (!mounted || confirmed != true) return;
+
+    try {
+      await _groupService.deleteDebt(
+        groupId: widget.group.id,
+        debtId: debt.id,
+        userId: userId,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            linkedPending.isNotEmpty
+                ? 'Debt deleted and pending payment requests cancelled'
+                : 'Debt deleted',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final message =
+          e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to delete debt: $message'),
+          backgroundColor: AppColors.negative,
+        ),
+      );
+    }
+  }
+
+  void _showDebtDetails(
+    Debt debt,
+    double remaining,
+    String statusLabel,
+    List<Payment> payments,
+  ) {
     final rows = <(String, String)>[
       ('Who pays', _formatNeedsToPaySentence(debt.debtorId, debt.creditorId)),
       ('Original amount', _formatAmount(debt.amount)),
@@ -1561,7 +1843,84 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
       ('Recorded by', _formatMemberLabel(debt.creatorId)),
       ('Added', formatActivityTimestamp(debt.createdAt)),
     ];
-    _showDetailSheet(title: 'Debt details', rows: rows);
+    final canDelete = _canDeleteDebt(debt, remaining, payments);
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Debt details',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.ink,
+                ),
+              ),
+              const SizedBox(height: 12),
+              for (final (label, value) in rows)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 108,
+                        child: Text(
+                          label,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: AppColors.muted,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          value,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.ink,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (canDelete) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _confirmAndDeleteDebt(debt, payments);
+                    },
+                    icon: const Icon(
+                      Icons.delete_outline,
+                      size: 18,
+                      color: AppColors.negative,
+                    ),
+                    label: const Text(
+                      'Delete debt',
+                      style: TextStyle(color: AppColors.negative),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: AppColors.negativeBorder),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _showPaymentDetails(Payment payment) {
@@ -1914,12 +2273,18 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
     );
   }
 
-  Widget _buildDebtCard(Debt debt, double remaining, bool allSettled) {
+  Widget _buildDebtCard(
+    Debt debt,
+    double remaining,
+    bool allSettled,
+    List<Payment> payments,
+  ) {
     final debtor = _formatMemberLabel(debt.debtorId);
     final creditor = _formatMemberObjectLabel(debt.creditorId);
     final isDebtorCurrentUser = _isCurrentUser(debt.debtorId);
     final bool isSettled = !debt.isOpen || allSettled || remaining <= 0.005;
     final bool isPartial = !isSettled && remaining < debt.amount - 0.005;
+    final canDelete = _canDeleteDebt(debt, remaining, payments);
 
     final String statusLabel;
     final Color statusBg;
@@ -1956,7 +2321,7 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
           type: MaterialType.transparency,
           child: InkWell(
             borderRadius: BorderRadius.circular(16),
-            onTap: () => _showDebtDetails(debt, remaining, statusLabel),
+            onTap: () => _showDebtDetails(debt, remaining, statusLabel, payments),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
               child: Row(
@@ -2049,6 +2414,24 @@ class _GroupDetailsScreenState extends State<GroupDetailsScreen> {
                       ),
                     ],
                   ),
+                  if (canDelete) ...[
+                    const SizedBox(width: 2),
+                    IconButton(
+                      icon: const Icon(
+                        Icons.delete_outline,
+                        size: 19,
+                        color: AppColors.muted,
+                      ),
+                      tooltip: 'Delete debt',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 32,
+                        minHeight: 32,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: () => _confirmAndDeleteDebt(debt, payments),
+                    ),
+                  ],
                 ],
               ),
             ),

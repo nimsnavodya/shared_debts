@@ -32,12 +32,14 @@ void main() {
     },
   );
 
-  test('Valid invitation creation and joining flow', () async {
-    final service = GroupService();
+  test('Valid invitation creation and reusable 24h joining flow', () async {
+    var currentTime = DateTime.utc(2026, 12, 18, 10, 0);
+    final service = GroupService(now: () => currentTime);
     final group = await service.createGroup(
       name: 'Road Trip',
       kind: GroupKind.trip,
       creatorId: 'user_1',
+      creatorName: 'Alice',
     );
 
     final token = await service.createInvitation(
@@ -47,7 +49,7 @@ void main() {
     expect(token, isNotEmpty);
     expect(token.length, 12);
 
-    await service.joinGroupWithToken(token, 'user_2');
+    await service.joinGroupWithToken(token, 'user_2', userName: 'Bob');
 
     final user2Groups = await service.streamGroups('user_2').first;
     expect(user2Groups.length, 1);
@@ -55,9 +57,52 @@ void main() {
     expect(user2Groups.first.memberCount, 2);
     expect(user2Groups.first.memberIds, containsAll(['user_1', 'user_2']));
 
-    expect(
-      () => service.joinGroupWithToken(token, 'user_3'),
-      throwsA(isA<Exception>()),
+    // Token remains reusable during its 24-hour window.
+    currentTime = currentTime.add(const Duration(hours: 23, minutes: 59));
+    await service.joinGroupWithToken(token, 'user_3', userName: 'Carol');
+
+    final updatedGroup = service.getInitialGroup(group.id)!;
+    expect(updatedGroup.memberCount, 3);
+    expect(updatedGroup.memberIds, containsAll(['user_1', 'user_2', 'user_3']));
+
+    final activities =
+        await service.fetchActivitiesOnce(group.id, userId: 'user_1');
+    final joins = activities
+        .where((a) => a.type == GroupActivityType.memberJoined)
+        .toList();
+    expect(joins.length, 2);
+    expect(joins.map((a) => a.actorId), containsAll(['user_2', 'user_3']));
+
+    // After 24 hours the same token is rejected with an expiry message.
+    currentTime = currentTime.add(const Duration(minutes: 2));
+    await expectLater(
+      () => service.joinGroupWithToken(token, 'user_4', userName: 'Dave'),
+      throwsA(
+        predicate((e) => e.toString().toLowerCase().contains('expired')),
+      ),
+    );
+
+    // A group member can create a fresh token after expiry.
+    final freshToken = await service.createInvitation(
+      groupId: group.id,
+      creatorId: 'user_1',
+    );
+    await service.joinGroupWithToken(freshToken, 'user_4', userName: 'Dave');
+    expect(service.getInitialGroup(group.id)!.memberCount, 4);
+
+    // Tokens missing an expiry timestamp are rejected.
+    service.seedInvitationForTest(
+      token: 'LEGACY_NO_EXP',
+      groupId: group.id,
+      creatorId: 'user_1',
+      createdAt: currentTime,
+      expiresAt: null,
+    );
+    await expectLater(
+      () => service.joinGroupWithToken('LEGACY_NO_EXP', 'user_5'),
+      throwsA(
+        predicate((e) => e.toString().toLowerCase().contains('expiry')),
+      ),
     );
   });
 
@@ -958,5 +1003,167 @@ void main() {
       await sub.cancel();
       await source.close();
     });
+  });
+
+  group('GroupService.deleteDebt', () {
+    test(
+      'debt creator or group creator can delete an open debt and cancel linked pending payments',
+      () async {
+        final service = GroupService();
+        final group = await service.createGroup(
+          name: 'Trip',
+          kind: GroupKind.trip,
+          creatorId: 'creator_uid',
+          creatorName: 'Alice',
+          currency: 'LKR',
+        );
+        final token = await service.createInvitation(
+          groupId: group.id,
+          creatorId: 'creator_uid',
+        );
+        await service.joinGroupWithToken(token, 'bob_uid', userName: 'Bob');
+        await service.joinGroupWithToken(token, 'carol_uid', userName: 'Carol');
+
+        final bobDebt = await service.addDebt(
+          groupId: group.id,
+          debtorId: 'carol_uid',
+          creditorId: 'bob_uid',
+          amount: 500,
+          note: 'Taxi',
+          creatorId: 'bob_uid',
+        );
+        final linkedPending = await service.requestPayment(
+          groupId: group.id,
+          payerId: 'carol_uid',
+          recipientId: 'bob_uid',
+          amount: 500,
+          debtId: bobDebt.id,
+        );
+        final unrelatedDebt = await service.addDebt(
+          groupId: group.id,
+          debtorId: 'bob_uid',
+          creditorId: 'creator_uid',
+          amount: 300,
+          note: 'Lunch',
+          creatorId: 'creator_uid',
+        );
+
+        // Non-creator member (Carol) cannot delete Bob's debt.
+        await expectLater(
+          () => service.deleteDebt(
+            groupId: group.id,
+            debtId: bobDebt.id,
+            userId: 'carol_uid',
+          ),
+          throwsA(predicate((e) => e.toString().contains('creator'))),
+        );
+        expect(service.getInitialDebts(group.id)!.length, 2);
+
+        // Debt creator (Bob) deletes his own open debt.
+        await service.deleteDebt(
+          groupId: group.id,
+          debtId: bobDebt.id,
+          userId: 'bob_uid',
+        );
+        expect(
+          service.getInitialDebts(group.id)!.map((d) => d.id),
+          [unrelatedDebt.id],
+        );
+        final cancelledPayment = service
+            .getInitialPayments(group.id)!
+            .firstWhere((p) => p.id == linkedPending.id);
+        expect(cancelledPayment.status, 'cancelled');
+        expect(cancelledPayment.cancelledForDebtId, bobDebt.id);
+
+        // Group creator (Alice) can delete another member's open debt.
+        final carolDebt = await service.addDebt(
+          groupId: group.id,
+          debtorId: 'bob_uid',
+          creditorId: 'carol_uid',
+          amount: 150,
+          note: 'Snacks',
+          creatorId: 'carol_uid',
+        );
+        await service.deleteDebt(
+          groupId: group.id,
+          debtId: carolDebt.id,
+          userId: 'creator_uid',
+        );
+        expect(
+          service.getInitialDebts(group.id)!.any((d) => d.id == carolDebt.id),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      'blocks deleting debts with confirmed payment history or settled/offset status',
+      () async {
+        final service = GroupService();
+        final group = await service.createGroup(
+          name: 'House',
+          kind: GroupKind.shared,
+          creatorId: 'alice',
+          creatorName: 'Alice',
+          currency: 'LKR',
+        );
+        final token = await service.createInvitation(
+          groupId: group.id,
+          creatorId: 'alice',
+        );
+        await service.joinGroupWithToken(token, 'bob', userName: 'Bob');
+
+        final debt = await service.addDebt(
+          groupId: group.id,
+          debtorId: 'bob',
+          creditorId: 'alice',
+          amount: 400,
+          note: 'Rent',
+          creatorId: 'alice',
+        );
+        final payment = await service.requestPayment(
+          groupId: group.id,
+          payerId: 'bob',
+          recipientId: 'alice',
+          amount: 100,
+          debtId: debt.id,
+        );
+        await service.confirmPayment(
+          groupId: group.id,
+          paymentId: payment.id,
+          userId: 'alice',
+        );
+
+        final updatedDebt = service
+            .getInitialDebts(group.id)!
+            .firstWhere((d) => d.id == debt.id);
+        expect(updatedDebt.hasConfirmedPayment, isTrue);
+
+        // Even the group creator cannot delete a debt with confirmed payment history.
+        await expectLater(
+          () => service.deleteDebt(
+            groupId: group.id,
+            debtId: debt.id,
+            userId: 'alice',
+          ),
+          throwsA(
+            predicate((e) => e.toString().contains('confirmed payment history')),
+          ),
+        );
+
+        // Debt and confirmed payment remain intact.
+        expect(
+          service.getInitialDebts(group.id)!.any((d) => d.id == debt.id),
+          isTrue,
+        );
+        expect(
+          service
+              .getInitialPayments(group.id)!
+              .firstWhere((p) => p.id == payment.id)
+              .isConfirmed,
+          isTrue,
+        );
+      },
+    );
   });
 }

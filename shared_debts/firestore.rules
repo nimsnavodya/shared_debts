@@ -53,10 +53,23 @@ service cloud.firestore {
                      );
 
       // 3. Update – allow:
-      //    (a) A signed-in user to join the group using a valid invitation token
-      //        (optionally saving their own display name in memberNames), OR
+      //    (a) A signed-in user to join the group using a valid, non-expired
+      //        24-hour invitation token (reusable; optionally saving their own
+      //        display name in memberNames), OR
       //    (b) An existing group member to update only their own display name in memberNames, OR
-      //    (c) The group creator to change only the group's shared currency to a supported code.
+      //    (c) The group creator to change only the group's shared currency to a supported code, OR
+      //    (d) The group creator to mark the group for deletion (irreversible flag for cleanup).
+      function validReusableInvite(token) {
+        let invPath = /databases/$(database)/documents/invitations/$(token);
+        return exists(invPath)
+          && get(invPath).data.groupId == groupId
+          && get(invPath).data.get('createdAt', null) is timestamp
+          && get(invPath).data.get('expiresAt', null) is timestamp
+          && request.time < get(invPath).data.createdAt + duration.value(24, 'h')
+          && request.time < get(invPath).data.expiresAt
+          && get(invPath).data.expiresAt <= get(invPath).data.createdAt + duration.value(24, 'h') + duration.value(5, 'm');
+      }
+
       allow update: if isSignedIn()
                      && (
                        (
@@ -71,8 +84,7 @@ service cloud.firestore {
                          && request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1
                          && 'inviteToken' in request.resource.data
                          && request.resource.data.inviteToken is string
-                         && exists(/databases/$(database)/documents/invitations/$(request.resource.data.inviteToken))
-                         && get(/databases/$(database)/documents/invitations/$(request.resource.data.inviteToken)).data.groupId == groupId
+                         && validReusableInvite(request.resource.data.inviteToken)
                          && (
                            !('memberNames' in request.resource.data.diff(resource.data).affectedKeys())
                            || (
@@ -100,6 +112,12 @@ service cloud.firestore {
                          && request.auth.uid in resource.data.memberIds
                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currency'])
                          && isSupportedCurrency(request.resource.data.currency)
+                       )
+                       || (
+                         request.auth.uid == resource.data.creatorId
+                         && request.auth.uid in resource.data.memberIds
+                         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleting'])
+                         && request.resource.data.deleting == true
                        )
                      );
 
@@ -168,9 +186,45 @@ service cloud.firestore {
             && getAfter(reqPath).data.approvals[getAfter(reqPath).data.participantIds[2]] == 'accepted';
         }
 
-        // Prevent arbitrary edits; allow only atomic debt offset application; allow deletion only by group creator
-        allow update: if validOffsetDebtUpdate();
-        allow delete: if isGroupCreator();
+        function validConfirmedPaymentMarkUpdate() {
+          let pid = request.resource.data.get('confirmedPaymentId', '');
+          let payPath = /databases/$(database)/documents/groups/$(groupId)/payments/$(pid);
+          return isSignedIn()
+            && resource.data.status == 'open'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                 'hasConfirmedPayment', 'confirmedPaymentId'
+               ])
+            && request.resource.data.hasConfirmedPayment == true
+            && pid is string
+            && pid.size() > 0
+            && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds
+            && exists(payPath)
+            && existsAfter(payPath)
+            && get(payPath).data.status == 'pending'
+            && getAfter(payPath).data.status == 'confirmed'
+            && getAfter(payPath).data.confirmedBy == request.auth.uid
+            && get(payPath).data.payerId == resource.data.debtorId
+            && get(payPath).data.recipientId == resource.data.creditorId;
+        }
+
+        function canDeleteSingleOpenDebt() {
+          return isSignedIn()
+            && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds
+            && (request.auth.uid == resource.data.creatorId || isGroupCreator())
+            && resource.data.status == 'open'
+            && resource.data.get('offsetAmount', 0) == 0
+            && resource.data.get('hasConfirmedPayment', false) == false;
+        }
+
+        // Allow only atomic debt offset application or marking confirmed payment history.
+        // Deletion is allowed for whole-group deletion (deleting == true) OR by the debt/group
+        // creator for an open debt with no offsets or confirmed payment history.
+        allow update: if validOffsetDebtUpdate() || validConfirmedPaymentMarkUpdate();
+        allow delete: if (
+                        isGroupCreator()
+                        && get(/databases/$(database)/documents/groups/$(groupId)).data.get('deleting', false) == true
+                      )
+                      || canDeleteSingleOpenDebt();
       }
 
       // ---------------------------------------------------------------------
@@ -180,6 +234,18 @@ service cloud.firestore {
         // Only signed-in group members can read payment requests and history
         allow read: if isSignedIn()
                     && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+
+        function validOptionalLinkedDebt() {
+          return !('debtId' in request.resource.data)
+            || (
+              request.resource.data.debtId is string
+              && request.resource.data.debtId.size() > 0
+              && exists(/databases/$(database)/documents/groups/$(groupId)/debts/$(request.resource.data.debtId))
+              && get(/databases/$(database)/documents/groups/$(groupId)/debts/$(request.resource.data.debtId)).data.status == 'open'
+              && get(/databases/$(database)/documents/groups/$(groupId)/debts/$(request.resource.data.debtId)).data.debtorId == request.resource.data.payerId
+              && get(/databases/$(database)/documents/groups/$(groupId)/debts/$(request.resource.data.debtId)).data.creditorId == request.resource.data.recipientId
+            );
+        }
 
         // Only the named payer (a group member) can create a pending payment request
         allow create: if isSignedIn()
@@ -192,11 +258,30 @@ service cloud.firestore {
                       && request.resource.data.recipientId is string
                       && request.resource.data.recipientId != request.resource.data.payerId
                       && request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds
-                      && request.resource.data.recipientId in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+                      && request.resource.data.recipientId in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds
+                      && validOptionalLinkedDebt();
+
+        function validCancelForDeletedDebt() {
+          let did = request.resource.data.get('cancelledForDebtId', '');
+          let debtPath = /databases/$(database)/documents/groups/$(groupId)/debts/$(did);
+          return did is string
+            && did.size() > 0
+            && request.resource.data.status == 'cancelled'
+            && request.resource.data.cancelledBy == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledBy', 'cancelledAt', 'cancelledForDebtId'])
+            && exists(debtPath)
+            && !existsAfter(debtPath)
+            && get(debtPath).data.debtorId == resource.data.payerId
+            && get(debtPath).data.creditorId == resource.data.recipientId
+            && get(debtPath).data.status == 'open'
+            && get(debtPath).data.get('hasConfirmedPayment', false) == false
+            && (request.auth.uid == get(debtPath).data.creatorId || isGroupCreator());
+        }
 
         // Only pending payments can be updated:
         // - The named recipient can confirm it.
         // - The named payer can cancel it.
+        // - The debt creator or group creator can cancel it atomically while deleting a linked open debt.
         // Core fields (groupId, payerId, recipientId, amount, createdBy, createdAt) cannot be modified.
         allow update: if isSignedIn()
                       && resource.data.status == 'pending'
@@ -214,10 +299,12 @@ service cloud.firestore {
                           && request.resource.data.cancelledBy == request.auth.uid
                           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledBy', 'cancelledAt'])
                         )
+                        || validCancelForDeletedDebt()
                       );
 
-        // Keep payment history intact; allow deletion only by this group's creator (for group deletion)
-        allow delete: if isGroupCreator();
+        // Keep payment history intact on active groups; allow deletion only during creator whole-group deletion
+        allow delete: if isGroupCreator()
+                      && get(/databases/$(database)/documents/groups/$(groupId)).data.get('deleting', false) == true;
       }
 
       // ---------------------------------------------------------------------
@@ -474,7 +561,7 @@ service cloud.firestore {
         function validMemberJoinedActivity(d) {
           let groupPath = /databases/$(database)/documents/groups/$(groupId);
           return groupExists()
-            && activityId == 'member_joined_' + d.recordId
+            && activityId == 'member_joined_' + d.recordId + '_' + request.auth.uid
             && d.keys().hasOnly([
                  'groupId', 'type', 'actorId', 'recordId', 'createdAt'
                ])
@@ -536,14 +623,19 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------------------
-    // Invitations collection – one‑time tokens to join a group
+    // Invitations collection – reusable 24-hour tokens to join a group
     // ---------------------------------------------------------------------
     match /invitations/{invId} {
-      // Only signed‑in users can create an invitation, and only for groups they
-      // are already a member of.
+      // Only signed‑in group members can create an invitation with server-time
+      // createdAt and a 24-hour expiresAt timestamp.
       allow create: if isSignedIn()
+                     && request.resource.data.keys().hasOnly(['groupId', 'creatorId', 'createdAt', 'expiresAt'])
                      && request.resource.data.creatorId == request.auth.uid
                      && request.resource.data.groupId is string
+                     && request.resource.data.createdAt == request.time
+                     && request.resource.data.expiresAt is timestamp
+                     && request.resource.data.expiresAt <= request.time + duration.value(24, 'h') + duration.value(5, 'm')
+                     && request.resource.data.expiresAt >= request.time + duration.value(24, 'h') - duration.value(5, 'm')
                      && exists(/databases/$(database)/documents/groups/$(request.resource.data.groupId))
                      && request.auth.uid in get(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.memberIds;
 
@@ -556,19 +648,14 @@ service cloud.firestore {
                    && get(/databases/$(database)/documents/groups/$(resource.data.groupId)).data.creatorId == request.auth.uid
                    && request.auth.uid in get(/databases/$(database)/documents/groups/$(resource.data.groupId)).data.memberIds;
 
-      // Only the invitation creator, an existing member of the group, or the invited
-      // user consuming this exact token inside the atomic join batch can delete it.
+      // Only the invitation creator or an existing member of the group can revoke/delete it.
+      // Joining users do NOT delete the token so it remains reusable for 24 hours.
       allow delete: if isSignedIn()
                      && (
                        request.auth.uid == resource.data.creatorId
                        || (
                          exists(/databases/$(database)/documents/groups/$(resource.data.groupId))
                          && request.auth.uid in get(/databases/$(database)/documents/groups/$(resource.data.groupId)).data.memberIds
-                       )
-                       || (
-                         existsAfter(/databases/$(database)/documents/groups/$(resource.data.groupId))
-                         && request.auth.uid in getAfter(/databases/$(database)/documents/groups/$(resource.data.groupId)).data.memberIds
-                         && getAfter(/databases/$(database)/documents/groups/$(resource.data.groupId)).data.inviteToken == invId
                        )
                      );
 
@@ -620,6 +707,21 @@ service cloud.firestore {
                             );
 
       allow delete: if false;
+
+      // Private FCM device tokens for multi-device push notifications (owner-only).
+      match /deviceTokens/{tokenId} {
+        allow read, delete: if isSignedIn() && request.auth.uid == userId;
+        allow create, update: if isSignedIn()
+                              && request.auth.uid == userId
+                              && request.resource.data.keys().hasOnly([
+                                   'token', 'platform', 'updatedAt'
+                                 ])
+                              && request.resource.data.token is string
+                              && request.resource.data.token.size() >= 10
+                              && request.resource.data.token.size() <= 4096
+                              && request.resource.data.platform in ['android', 'ios', 'web', 'macos']
+                              && request.resource.data.updatedAt == request.time;
+      }
     }
 
     // ---------------------------------------------------------------------
@@ -724,8 +826,8 @@ service cloud.firestore {
                             )
                           )
                           || (
-                            request.resource.data.approvals[request.auth.uid] == 'declined'
-                            && request.resource.data.status == 'declined'
+                            request.resource.data.approvals[request.auth.uid] in ['rejected', 'declined']
+                            && request.resource.data.status == request.resource.data.approvals[request.auth.uid]
                             && request.resource.data.respondedBy == request.auth.uid
                           )
                         )
@@ -748,6 +850,21 @@ service cloud.firestore {
                     );
 
       allow delete: if false;
+
+      // Private FCM device tokens for multi-device push notifications (owner-only).
+      match /deviceTokens/{tokenId} {
+        allow read, delete: if isSignedIn() && request.auth.uid == userId;
+        allow create, update: if isSignedIn()
+                              && request.auth.uid == userId
+                              && request.resource.data.keys().hasOnly([
+                                   'token', 'platform', 'updatedAt'
+                                 ])
+                              && request.resource.data.token is string
+                              && request.resource.data.token.size() >= 10
+                              && request.resource.data.token.size() <= 4096
+                              && request.resource.data.platform in ['android', 'ios', 'web', 'macos']
+                              && request.resource.data.updatedAt == request.time;
+      }
     }
   }
 }

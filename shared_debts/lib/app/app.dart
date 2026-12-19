@@ -6,6 +6,7 @@ import '../features/auth/presentation/sign_in_screen.dart';
 import '../features/auth/presentation/startup_loading_screen.dart';
 import '../features/groups/data/group_service.dart';
 import '../features/groups/presentation/groups_screen.dart';
+import '../features/notifications/data/push_notification_service.dart';
 import '../features/notifications/data/reminder_service.dart';
 import 'theme/app_theme.dart';
 
@@ -15,6 +16,7 @@ class SharedDebtsApp extends StatelessWidget {
     this.authService,
     this.groupService,
     this.reminderService,
+    this.pushNotificationService,
     this.initializeApp,
     this.home,
   });
@@ -22,6 +24,7 @@ class SharedDebtsApp extends StatelessWidget {
   final AuthService? authService;
   final GroupService? groupService;
   final ReminderService? reminderService;
+  final PushNotificationService? pushNotificationService;
   final Future<void> Function()? initializeApp;
   final Widget? home;
 
@@ -36,6 +39,7 @@ class SharedDebtsApp extends StatelessWidget {
             authService: authService,
             groupService: groupService,
             reminderService: reminderService,
+            pushNotificationService: pushNotificationService,
             initializeApp: initializeApp,
           ),
     );
@@ -47,12 +51,14 @@ class _StartupGate extends StatefulWidget {
     this.authService,
     this.groupService,
     this.reminderService,
+    this.pushNotificationService,
     this.initializeApp,
   });
 
   final AuthService? authService;
   final GroupService? groupService;
   final ReminderService? reminderService;
+  final PushNotificationService? pushNotificationService;
   final Future<void> Function()? initializeApp;
 
   @override
@@ -175,6 +181,7 @@ class _StartupGateState extends State<_StartupGate> {
           authService: authService,
           groupService: widget.groupService,
           reminderService: widget.reminderService,
+          pushNotificationService: widget.pushNotificationService,
         );
       },
     );

@@ -10,7 +10,10 @@ import '../../../app/theme/app_theme.dart';
 import '../../../core/utils/currencies.dart';
 import '../../../shared/utils/formatters.dart';
 import '../../auth/data/auth_service.dart';
+import '../../auth/presentation/profile_tab_screen.dart';
+import '../../notifications/data/push_notification_service.dart';
 import '../../notifications/data/reminder_service.dart';
+import '../../notifications/presentation/notifications_tab_screen.dart';
 import '../../personal_debts/presentation/personal_debts_screen.dart';
 import '../data/group_service.dart';
 import '../models/group.dart';
@@ -24,11 +27,13 @@ class GroupsScreen extends StatefulWidget {
     this.authService,
     this.groupService,
     this.reminderService,
+    this.pushNotificationService,
   });
 
   final AuthService? authService;
   final GroupService? groupService;
   final ReminderService? reminderService;
+  final PushNotificationService? pushNotificationService;
 
   @override
   State<GroupsScreen> createState() => _GroupsScreenState();
@@ -39,12 +44,15 @@ class _GroupsScreenState extends State<GroupsScreen>
   late final AuthService _authService;
   late final GroupService _groupService;
   late final ReminderService _reminderService;
+  late final PushNotificationService _pushNotificationService;
   // Holds temporary token input when joining
   String tokenInput = '';
   // Tracks already-scheduled name backfill signatures so we only write once
   final Set<String> _syncedNameSignatures = {};
   AppBottomNavTab _activeTab = AppBottomNavTab.groups;
   bool _hasVisitedPersonalDebts = false;
+  bool _hasVisitedNotifications = false;
+  bool _hasVisitedProfile = false;
 
   Stream<List<Group>>? _groupsStream;
   String? _groupsStreamUserId;
@@ -57,20 +65,22 @@ class _GroupsScreenState extends State<GroupsScreen>
   bool _currencySyncScheduled = false;
 
   void _selectRootTab(AppBottomNavTab tab) {
-    if (tab != AppBottomNavTab.groups &&
-        tab != AppBottomNavTab.personalDebts) {
-      return;
-    }
-    if (tab == AppBottomNavTab.personalDebts && !_hasVisitedPersonalDebts) {
-      setState(() {
+    final needsLazyInit =
+        (tab == AppBottomNavTab.personalDebts && !_hasVisitedPersonalDebts) ||
+            (tab == AppBottomNavTab.notifications &&
+                !_hasVisitedNotifications) ||
+            (tab == AppBottomNavTab.profile && !_hasVisitedProfile);
+    if (!needsLazyInit && _activeTab == tab) return;
+    setState(() {
+      if (tab == AppBottomNavTab.personalDebts) {
         _hasVisitedPersonalDebts = true;
-        _activeTab = tab;
-      });
-      return;
-    }
-    if (_activeTab != tab) {
-      setState(() => _activeTab = tab);
-    }
+      } else if (tab == AppBottomNavTab.notifications) {
+        _hasVisitedNotifications = true;
+      } else if (tab == AppBottomNavTab.profile) {
+        _hasVisitedProfile = true;
+      }
+      _activeTab = tab;
+    });
   }
 
   @override
@@ -80,6 +90,8 @@ class _GroupsScreenState extends State<GroupsScreen>
     _authService = widget.authService ?? AuthService();
     _groupService = widget.groupService ?? GroupService();
     _reminderService = widget.reminderService ?? ReminderService();
+    _pushNotificationService =
+        widget.pushNotificationService ?? PushNotificationService();
 
     final effectiveUserId = _currentUser?.uid ?? 'guest_user';
     _defaultCurrencyNotifier = ValueNotifier<String>(
@@ -90,7 +102,42 @@ class _GroupsScreenState extends State<GroupsScreen>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _refreshReminders(requestPermissionIfNeeded: true);
+      _initPushNotifications();
     });
+  }
+
+  Future<void> _initPushNotifications() async {
+    final userId = _currentUser?.uid;
+    if (userId == null || userId.isEmpty || userId == 'guest_user') return;
+    await _pushNotificationService.initializeForUser(
+      userId: userId,
+      groupService: _groupService,
+      onNavigate: _handlePushNavigation,
+    );
+  }
+
+  Future<void> _handlePushNavigation(PushNavigationTarget target) async {
+    if (!mounted) return;
+    try {
+      final group = await _groupService.fetchGroupOnce(target.groupId);
+      if (!mounted || group == null) return;
+      Navigator.of(context).popUntil((route) => route.isFirst);
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => GroupDetailsScreen(
+            group: group,
+            groupService: _groupService,
+            authService: _authService,
+            reminderService: _reminderService,
+            onSelectRootTab: _selectRootTab,
+            initialPaymentId: target.paymentId,
+            initialDebtId: target.debtId,
+          ),
+        ),
+      );
+    } catch (e) {
+      debugPrint('GroupsScreen: Push navigation error: $e');
+    }
   }
 
   void _syncDefaultCurrencyStream(
@@ -145,6 +192,9 @@ class _GroupsScreenState extends State<GroupsScreen>
   void dispose() {
     _defaultCurrencySub?.cancel();
     _defaultCurrencyNotifier.dispose();
+    if (widget.pushNotificationService == null) {
+      _pushNotificationService.dispose();
+    }
     WidgetsBinding.instance.removeObserver(this);
     if (widget.groupService == null) {
       _groupService.clearCache();
@@ -284,7 +334,18 @@ class _GroupsScreenState extends State<GroupsScreen>
         context: context,
         builder: (_) => AlertDialog(
           title: const Text('Invitation Token'),
-          content: SelectableText(token),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SelectableText(token),
+              const SizedBox(height: 10),
+              const Text(
+                'Valid for 24 hours. Multiple people can join with this token.',
+                style: TextStyle(fontSize: 12.5, color: AppColors.muted),
+              ),
+            ],
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
@@ -399,6 +460,10 @@ class _GroupsScreenState extends State<GroupsScreen>
               onOpenDefaultCurrency: () =>
                   _openDefaultCurrencySettings(userDefaultCurrency),
               onBeforeSignOut: () async {
+                await _pushNotificationService.clearOnSignOut(
+                  userId: _currentUser?.uid,
+                  groupService: _groupService,
+                );
                 await _reminderService.clearOnSignOut();
                 _groupService.clearCache();
               },
@@ -717,7 +782,7 @@ class _GroupsScreenState extends State<GroupsScreen>
                   onSelectRootTab: _selectRootTab,
                 ),
           body: IndexedStack(
-            index: isGroupsTab ? 0 : 1,
+            index: _activeTab.index,
             children: [
               groupsBody,
               if (_hasVisitedPersonalDebts)
@@ -728,6 +793,27 @@ class _GroupsScreenState extends State<GroupsScreen>
                   onSelectRootTab: _selectRootTab,
                   externalGroupsSnapshot: snapshot,
                   onRetryExternalGroups: _retryGroups,
+                )
+              else
+                const SizedBox.shrink(),
+              if (_hasVisitedNotifications)
+                NotificationsTabScreen(
+                  authService: _authService,
+                  groupService: _groupService,
+                  reminderService: _reminderService,
+                )
+              else
+                const SizedBox.shrink(),
+              if (_hasVisitedProfile)
+                ProfileTabScreen(
+                  authService: _authService,
+                  groupService: _groupService,
+                  reminderService: _reminderService,
+                  onBeforeSignOut: () =>
+                      _pushNotificationService.clearOnSignOut(
+                    userId: _currentUser?.uid,
+                    groupService: _groupService,
+                  ),
                 )
               else
                 const SizedBox.shrink(),

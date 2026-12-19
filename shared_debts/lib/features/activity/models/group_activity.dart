@@ -113,8 +113,20 @@ class GroupActivity {
     return '${type.storageValue}_$recordId';
   }
 
+  /// Deterministic document ID for a member joining with a reusable invitation
+  /// [token], scoped to [userId] so multiple members can join with the same
+  /// token without colliding.
+  static String memberJoinedDocumentId(String token, String userId) {
+    return '${GroupActivityType.memberJoined.storageValue}_${token}_$userId';
+  }
+
   /// Key used to deduplicate recorded activities against older source records.
   String get dedupKey {
+    if (type == GroupActivityType.memberJoined &&
+        recordId.isNotEmpty &&
+        actorId.isNotEmpty) {
+      return '${type.storageValue}:$recordId:$actorId';
+    }
     if (recordId.isNotEmpty) {
       return '${type.storageValue}:$recordId';
     }

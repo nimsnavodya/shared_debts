@@ -7,6 +7,7 @@ import 'package:shared_debts/app/app.dart';
 import 'package:shared_debts/app/navigation/app_bottom_nav_bar.dart';
 import 'package:shared_debts/app/theme/app_theme.dart';
 import 'package:shared_debts/features/activity/presentation/group_activity_screen.dart';
+import 'package:shared_debts/features/auth/presentation/profile_tab_screen.dart';
 import 'package:shared_debts/features/auth/presentation/sign_in_screen.dart';
 import 'package:shared_debts/features/auth/presentation/startup_loading_screen.dart';
 import 'package:shared_debts/features/groups/data/group_service.dart';
@@ -14,6 +15,7 @@ import 'package:shared_debts/features/groups/models/group.dart';
 import 'package:shared_debts/features/groups/presentation/group_details_screen.dart';
 import 'package:shared_debts/features/groups/presentation/groups_screen.dart';
 import 'package:shared_debts/features/notifications/data/reminder_service.dart';
+import 'package:shared_debts/features/notifications/presentation/notifications_tab_screen.dart';
 import 'package:shared_debts/features/personal_debts/presentation/personal_debts_screen.dart';
 
 import '../helpers/test_fakes.dart';
@@ -206,7 +208,7 @@ void main() {
     );
 
     testWidgets(
-      'Notifications tab opens Payment reminders dialog and restores active tab on close',
+      'Notifications tab opens full NotificationsTabScreen with bottom bar visible and opens Payment reminders dialog',
       (tester) async {
         final service = GroupService();
         final auth = TestAuthService(
@@ -228,9 +230,10 @@ void main() {
         await tester.pumpAndSettle();
 
         await tester.tap(find.byTooltip('Notifications'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pumpAndSettle();
 
+        expect(find.byType(NotificationsTabScreen), findsOneWidget);
+        expect(find.byType(AppBottomNavBar), findsOneWidget);
         expect(find.text('Debt offset requests'), findsOneWidget);
         expect(find.text('Payment reminders'), findsOneWidget);
         expect(
@@ -251,15 +254,16 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Remind me about unpaid balances'), findsNothing);
+        expect(find.byType(NotificationsTabScreen), findsOneWidget);
         expect(
           tester.widget<AppBottomNavBar>(find.byType(AppBottomNavBar)).selectedTab,
-          AppBottomNavTab.groups,
+          AppBottomNavTab.notifications,
         );
       },
     );
 
     testWidgets(
-      'Profile tab opens profile sheet with default currency and sign-out from any tab',
+      'Profile tab opens full ProfileTabScreen with bottom bar visible, default currency, and sign-out',
       (tester) async {
         var signOutCalled = false;
         final service = GroupService();
@@ -294,6 +298,12 @@ void main() {
         await tester.tap(find.byTooltip('Profile'));
         await tester.pumpAndSettle();
 
+        expect(find.byType(ProfileTabScreen), findsOneWidget);
+        expect(find.byType(AppBottomNavBar), findsOneWidget);
+        expect(
+          tester.widget<AppBottomNavBar>(find.byType(AppBottomNavBar)).selectedTab,
+          AppBottomNavTab.profile,
+        );
         expect(find.text('Ahas Gawwa'), findsOneWidget);
         expect(find.text('ahas@example.com'), findsOneWidget);
         expect(find.text('Default currency (LKR)'), findsOneWidget);
@@ -306,13 +316,12 @@ void main() {
         await tester.tap(find.text('Cancel'));
         await tester.pumpAndSettle();
 
+        expect(find.byType(ProfileTabScreen), findsOneWidget);
         expect(
           tester.widget<AppBottomNavBar>(find.byType(AppBottomNavBar)).selectedTab,
-          AppBottomNavTab.personalDebts,
+          AppBottomNavTab.profile,
         );
 
-        await tester.tap(find.byTooltip('Profile'));
-        await tester.pumpAndSettle();
         await tester.tap(find.text('Sign out'));
         await tester.pumpAndSettle();
 
@@ -466,18 +475,13 @@ void main() {
         );
 
         await tester.tap(find.byTooltip('Notifications'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pumpAndSettle();
+        expect(find.byType(NotificationsTabScreen), findsOneWidget);
+        expect(find.byType(AppBottomNavBar), findsOneWidget);
         expect(find.text('Debt offset requests'), findsOneWidget);
         expect(
           tester.widget<AppBottomNavBar>(find.byType(AppBottomNavBar)).selectedTab,
           AppBottomNavTab.notifications,
-        );
-        Navigator.of(tester.element(find.text('Debt offset requests'))).pop();
-        await tester.pumpAndSettle();
-        expect(
-          tester.widget<AppBottomNavBar>(find.byType(AppBottomNavBar)).selectedTab,
-          AppBottomNavTab.groups,
         );
 
         await tester.tap(find.byTooltip('Personal debts'));
@@ -503,21 +507,18 @@ void main() {
 
         await tester.tap(find.byTooltip('Profile'));
         await tester.pumpAndSettle();
+        expect(find.byType(ProfileTabScreen), findsOneWidget);
+        expect(find.byType(AppBottomNavBar), findsOneWidget);
         expect(find.text('Default currency (LKR)'), findsOneWidget);
         expect(
           tester.widget<AppBottomNavBar>(find.byType(AppBottomNavBar)).selectedTab,
           AppBottomNavTab.profile,
         );
-        Navigator.of(tester.element(find.text('Sign out'))).pop();
-        await tester.pumpAndSettle();
-        expect(
-          tester.widget<AppBottomNavBar>(find.byType(AppBottomNavBar)).selectedTab,
-          AppBottomNavTab.personalDebts,
-        );
 
         await tester.tap(find.byTooltip('Groups'));
         await tester.pumpAndSettle();
         expect(find.byType(PersonDebtDetailScreen), findsNothing);
+        expect(find.byType(ProfileTabScreen), findsNothing);
         expect(find.text('Your groups'), findsOneWidget);
         expect(
           tester.widget<AppBottomNavBar>(find.byType(AppBottomNavBar)).selectedTab,

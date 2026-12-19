@@ -465,7 +465,7 @@ void main() {
       await tester.tap(find.text('Review'));
       await tester.pumpAndSettle();
       expect(find.text('Accept'), findsOneWidget);
-      expect(find.text('Decline'), findsOneWidget);
+      expect(find.text('Reject'), findsOneWidget);
 
       await tester.ensureVisible(find.text('Accept'));
       await tester.tap(find.text('Accept'));

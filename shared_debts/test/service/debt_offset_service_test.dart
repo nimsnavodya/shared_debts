@@ -3,8 +3,11 @@ import 'package:shared_debts/features/activity/models/group_activity.dart';
 import 'package:shared_debts/features/debts/models/debt.dart';
 import 'package:shared_debts/features/groups/data/group_service.dart';
 import 'package:shared_debts/features/groups/models/group.dart';
+import 'package:shared_debts/features/groups/presentation/balances_summary_card.dart';
+import 'package:shared_debts/features/payments/models/payment.dart';
 import 'package:shared_debts/features/personal_debts/models/debt_offset_request.dart';
 import 'package:shared_debts/features/personal_debts/utils/debt_offset_calculator.dart';
+import 'package:shared_debts/features/personal_debts/utils/personal_debts_calculator.dart';
 
 Future<({GroupService service, Group g1, Group g2, Group privateGroup})>
     _seedThreePersonCircle() async {
@@ -258,5 +261,189 @@ void main() {
       );
       expect(recalculated.single.offsetAmount, 50.0);
     });
+
+    test(
+      'pending and partial approvals leave home charts and personal debt totals unchanged; final approval updates them while keeping currencies isolated',
+      () async {
+        final setup = await _seedThreePersonCircle();
+        final service = setup.service;
+
+        // Add an EUR group to confirm currencies remain isolated.
+        final gEur = await service.createGroup(
+          name: 'Paris',
+          kind: GroupKind.trip,
+          creatorId: 'uid_ahas',
+          creatorName: 'Ahas Gawwa',
+          currency: 'EUR',
+        );
+        final tEur = await service.createInvitation(
+          groupId: gEur.id,
+          creatorId: 'uid_ahas',
+        );
+        await service.joinGroupWithToken(
+          tEur,
+          'uid_nimsara',
+          userName: 'Nimsara Navodya',
+        );
+        await service.addDebt(
+          groupId: gEur.id,
+          debtorId: 'uid_ahas',
+          creditorId: 'uid_nimsara',
+          amount: 40,
+          creatorId: 'uid_nimsara',
+        );
+
+        Map<String, List<Debt>> debtsMap() => {
+              setup.g1.id: service.getInitialDebts(setup.g1.id)!,
+              setup.g2.id: service.getInitialDebts(setup.g2.id)!,
+              setup.privateGroup.id:
+                  service.getInitialDebts(setup.privateGroup.id)!,
+              gEur.id: service.getInitialDebts(gEur.id)!,
+            };
+        Map<String, List<Payment>> paymentsMap() => {
+              setup.g1.id: service.getInitialPayments(setup.g1.id)!,
+              setup.g2.id: service.getInitialPayments(setup.g2.id)!,
+              setup.privateGroup.id:
+                  service.getInitialPayments(setup.privateGroup.id)!,
+              gEur.id: service.getInitialPayments(gEur.id)!,
+            };
+
+        List<CurrencyBalanceSummary> homeSummaries() =>
+            calculateCurrencyBalanceSummaries(
+              userId: 'uid_ahas',
+              groups: service.getInitialGroups('uid_ahas')!,
+              debtsByGroup: debtsMap(),
+              paymentsByGroup: paymentsMap(),
+              expensesByGroup: const {},
+            );
+        PersonalPersonReport personalReport() => calculatePersonalPersonReport(
+              currentUserId: 'uid_ahas',
+              otherUserId: 'uid_nimsara',
+              allGroups: service.getInitialGroups('uid_ahas')!,
+              debtsByGroup: debtsMap(),
+              paymentsByGroup: paymentsMap(),
+              expensesByGroup: const {},
+            );
+
+        final beforeHome = {for (final s in homeSummaries()) s.currency: s};
+        final beforePersonal = {
+          for (final c in personalReport().currencyBalances) c.currency: c,
+        };
+        expect(beforeHome['LKR']!.youOwe, 30.0); // g1: -100 + 70 = -30
+        expect(beforeHome['LKR']!.owedToYou, 500.0); // privateGroup: +500
+        expect(beforeHome['EUR']!.youOwe, 40.0);
+        expect(beforePersonal['LKR']!.youNeedToPay, 100.0);
+        expect(beforePersonal['LKR']!.otherNeedsToPayYou, 500.0);
+        expect(beforePersonal['EUR']!.youNeedToPay, 40.0);
+
+        final proposal = findCircularOffsetProposals(
+          currentUserId: 'uid_ahas',
+          focusOtherUserId: 'uid_nimsara',
+          allGroups: service.getInitialGroups('uid_ahas')!,
+          debtsByGroup: debtsMap(),
+          paymentsByGroup: paymentsMap(),
+        ).single;
+        expect(proposal.currency, 'LKR');
+        expect(proposal.offsetAmount, 70.0);
+
+        final req = await service.createDebtOffsetRequest(
+          proposal: proposal,
+          requesterId: 'uid_ahas',
+        );
+
+        // Pending (1 of 3): nothing changes.
+        final pendingHome = {for (final s in homeSummaries()) s.currency: s};
+        expect(pendingHome['LKR']!.youOwe, beforeHome['LKR']!.youOwe);
+        expect(pendingHome['LKR']!.owedToYou, beforeHome['LKR']!.owedToYou);
+        final pendingPersonal = {
+          for (final c in personalReport().currencyBalances) c.currency: c,
+        };
+        expect(pendingPersonal['LKR']!.youNeedToPay, 100.0);
+
+        // Partial (2 of 3): nothing changes.
+        final firstAccept = await service.respondToDebtOffsetRequest(
+          requestId: req.id,
+          userId: 'uid_nimsara',
+          accept: true,
+        );
+        expect(firstAccept.outcome, DebtOffsetActionOutcome.acceptedPending);
+        final partialPersonal = {
+          for (final c in personalReport().currencyBalances) c.currency: c,
+        };
+        expect(partialPersonal['LKR']!.youNeedToPay, 100.0);
+
+        // Final (3 of 3): updates personal debt totals while EUR stays untouched.
+        final finalAccept = await service.respondToDebtOffsetRequest(
+          requestId: req.id,
+          userId: 'uid_pramod',
+          accept: true,
+        );
+        expect(finalAccept.outcome, DebtOffsetActionOutcome.applied);
+
+        final afterPersonal = {
+          for (final c in personalReport().currencyBalances) c.currency: c,
+        };
+        expect(afterPersonal['LKR']!.youNeedToPay, 30.0);
+        expect(afterPersonal['LKR']!.otherNeedsToPayYou, 500.0);
+        expect(afterPersonal['EUR']!.youNeedToPay, 40.0);
+
+        // Attempting to apply the already-applied request again throws.
+        await expectLater(
+          () => service.respondToDebtOffsetRequest(
+            requestId: req.id,
+            userId: 'uid_pramod',
+            accept: true,
+          ),
+          throwsException,
+        );
+      },
+    );
+
+    test(
+      'rejecting an offset request marks it rejected and leaves all debts unchanged',
+      () async {
+        final setup = await _seedThreePersonCircle();
+        final service = setup.service;
+
+        final proposal = findCircularOffsetProposals(
+          currentUserId: 'uid_ahas',
+          focusOtherUserId: 'uid_nimsara',
+          allGroups: service.getInitialGroups('uid_ahas')!,
+          debtsByGroup: {
+            setup.g1.id: service.getInitialDebts(setup.g1.id)!,
+            setup.g2.id: service.getInitialDebts(setup.g2.id)!,
+          },
+          paymentsByGroup: {
+            setup.g1.id: service.getInitialPayments(setup.g1.id)!,
+            setup.g2.id: service.getInitialPayments(setup.g2.id)!,
+          },
+        ).single;
+
+        final req = await service.createDebtOffsetRequest(
+          proposal: proposal,
+          requesterId: 'uid_ahas',
+        );
+
+        final res = await service.respondToDebtOffsetRequest(
+          requestId: req.id,
+          userId: 'uid_nimsara',
+          accept: false,
+        );
+        expect(res.outcome, DebtOffsetActionOutcome.rejected);
+        expect(res.request!.status, DebtOffsetStatus.rejected);
+        expect(
+          res.request!.approvals['uid_nimsara'],
+          DebtOffsetApproval.rejected,
+        );
+        expect(
+          service.getInitialDebts(setup.g1.id)!.every((d) => !d.hasOffset),
+          isTrue,
+        );
+        expect(
+          service.getInitialDebts(setup.g2.id)!.every((d) => !d.hasOffset),
+          isTrue,
+        );
+      },
+    );
   });
 }

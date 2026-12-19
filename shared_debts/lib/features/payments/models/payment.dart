@@ -31,6 +31,8 @@ class Payment {
     this.cancelledBy,
     this.cancelledAt,
     this.note,
+    this.debtId,
+    this.cancelledForDebtId,
   });
 
   final String id;
@@ -46,6 +48,8 @@ class Payment {
   final String? cancelledBy;
   final DateTime? cancelledAt;
   final String? note;
+  final String? debtId;
+  final String? cancelledForDebtId;
 
   bool get isPending => status == 'pending';
   bool get isConfirmed => status == 'confirmed';
@@ -69,6 +73,11 @@ class Payment {
       'cancelledAt':
           ?(cancelledAt != null ? Timestamp.fromDate(cancelledAt!) : null),
       'note': ?(note != null && note!.trim().isNotEmpty ? note!.trim() : null),
+      'debtId': ?(debtId != null && debtId!.trim().isNotEmpty ? debtId!.trim() : null),
+      'cancelledForDebtId': ?(cancelledForDebtId != null &&
+              cancelledForDebtId!.trim().isNotEmpty
+          ? cancelledForDebtId!.trim()
+          : null),
     };
   }
 
@@ -90,6 +99,8 @@ class Payment {
       cancelledBy: map['cancelledBy'] as String?,
       cancelledAt: parseFirestoreTimestamp(map['cancelledAt']),
       note: map['note'] as String?,
+      debtId: map['debtId'] as String?,
+      cancelledForDebtId: map['cancelledForDebtId'] as String?,
     );
   }
 }

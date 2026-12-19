@@ -6,7 +6,8 @@ import '../../../core/utils/firestore_parsers.dart';
 abstract final class DebtOffsetStatus {
   static const String pending = 'pending';
   static const String applied = 'applied';
-  static const String declined = 'declined';
+  static const String rejected = 'rejected';
+  static const String declined = 'declined'; // Legacy alias for older records
   static const String cancelled = 'cancelled';
   static const String outdated = 'outdated';
 }
@@ -15,7 +16,8 @@ abstract final class DebtOffsetStatus {
 abstract final class DebtOffsetApproval {
   static const String pending = 'pending';
   static const String accepted = 'accepted';
-  static const String declined = 'declined';
+  static const String rejected = 'rejected';
+  static const String declined = 'declined'; // Legacy alias for older records
 }
 
 /// Exact portion of one existing debt that will be offset if all three
@@ -172,7 +174,10 @@ class DebtOffsetRequest {
 
   bool get isPending => status == DebtOffsetStatus.pending;
   bool get isApplied => status == DebtOffsetStatus.applied;
-  bool get isDeclined => status == DebtOffsetStatus.declined;
+  bool get isRejected =>
+      status == DebtOffsetStatus.rejected ||
+      status == DebtOffsetStatus.declined;
+  bool get isDeclined => isRejected;
   bool get isCancelled => status == DebtOffsetStatus.cancelled;
   bool get isOutdated => status == DebtOffsetStatus.outdated;
 

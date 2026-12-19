@@ -20,6 +20,7 @@ class Debt {
     this.settledBy,
     this.lastOffsetRequestId,
     this.offsetAt,
+    this.hasConfirmedPayment = false,
   }) : _offsetAmount = offsetAmount;
 
   final String id;
@@ -36,6 +37,7 @@ class Debt {
   final String? settledBy;
   final String? lastOffsetRequestId;
   final DateTime? offsetAt;
+  final bool hasConfirmedPayment;
 
   double get offsetAmount => _offsetAmount ?? 0.0;
 
@@ -57,6 +59,7 @@ class Debt {
     String? settledBy,
     String? lastOffsetRequestId,
     DateTime? offsetAt,
+    bool? hasConfirmedPayment,
   }) {
     return Debt(
       id: id,
@@ -72,6 +75,7 @@ class Debt {
       settledBy: settledBy ?? this.settledBy,
       lastOffsetRequestId: lastOffsetRequestId ?? this.lastOffsetRequestId,
       offsetAt: offsetAt ?? this.offsetAt,
+      hasConfirmedPayment: hasConfirmedPayment ?? this.hasConfirmedPayment,
     );
   }
 
@@ -164,6 +168,7 @@ class Debt {
       'settledBy': ?settledBy,
       'lastOffsetRequestId': ?lastOffsetRequestId,
       'offsetAt': ?(offsetAt != null ? Timestamp.fromDate(offsetAt!) : null),
+      if (hasConfirmedPayment) 'hasConfirmedPayment': true,
     };
   }
 
@@ -189,6 +194,7 @@ class Debt {
       settledBy: map['settledBy'] as String?,
       lastOffsetRequestId: map['lastOffsetRequestId'] as String?,
       offsetAt: parseFirestoreTimestamp(map['offsetAt']),
+      hasConfirmedPayment: map['hasConfirmedPayment'] == true,
     );
   }
 

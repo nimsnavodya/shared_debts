@@ -20,7 +20,7 @@ import '../models/group.dart';
 enum DebtOffsetActionOutcome {
   acceptedPending,
   applied,
-  declined,
+  rejected,
   cancelled,
   outdated,
 }
@@ -154,9 +154,14 @@ class SharedStreamCache {
 }
 
 class GroupService {
-  GroupService({FirebaseFirestore? firestore}) : _customFirestore = firestore;
+  GroupService({
+    FirebaseFirestore? firestore,
+    DateTime Function()? now,
+  })  : _customFirestore = firestore,
+        _now = now ?? DateTime.now;
 
   final FirebaseFirestore? _customFirestore;
+  final DateTime Function() _now;
   final SharedStreamCache _sharedStreamCache = SharedStreamCache();
   String? _activeCacheUserId;
 
@@ -191,7 +196,11 @@ class GroupService {
   StreamController<List<Group>>? _inMemoryController;
 
   // In-memory storage for invitations used in tests / fallback mode
-  final Map<String, Map<String, String>> _inMemoryInvitations = {};
+  final Map<String, Map<String, dynamic>> _inMemoryInvitations = {};
+
+  // In-memory storage for FCM device tokens per user (tests / fallback mode)
+  final Map<String, Map<String, Map<String, dynamic>>> _inMemoryDeviceTokens =
+      {};
 
   // In-memory storage for debts used in tests / fallback mode
   final Map<String, List<Debt>> _inMemoryDebts = {};
@@ -335,6 +344,102 @@ class GroupService {
       }
     }
     return null;
+  }
+
+  Future<Group?> fetchGroupOnce(String groupId) async {
+    final cleanId = groupId.trim();
+    if (cleanId.isEmpty) return null;
+    final firestore = _firestore;
+    if (firestore != null) {
+      final cached = getInitialGroup(cleanId);
+      if (cached != null) return cached;
+      final doc = await _withTimeout(
+        firestore.collection('groups').doc(cleanId).get(),
+        duration: _firestoreReachabilityTimeout,
+        action: 'loading group',
+      );
+      if (!doc.exists || doc.data() == null) return null;
+      return Group.fromMap(doc.id, doc.data()!);
+    }
+    return _findInMemoryGroup(cleanId);
+  }
+
+  /// Registers or refreshes an FCM device token for [userId].
+  Future<void> saveDeviceToken({
+    required String userId,
+    required String tokenDocId,
+    required String token,
+    required String platform,
+  }) async {
+    final cleanUser = userId.trim();
+    final cleanDocId = tokenDocId.trim();
+    final cleanToken = token.trim();
+    if (cleanUser.isEmpty ||
+        cleanUser == 'guest_user' ||
+        cleanDocId.isEmpty ||
+        cleanToken.length < 10) {
+      return;
+    }
+
+    final firestore = _firestore;
+    if (firestore != null) {
+      await _withTimeout(
+        firestore
+            .collection('users')
+            .doc(cleanUser)
+            .collection('deviceTokens')
+            .doc(cleanDocId)
+            .set({
+          'token': cleanToken,
+          'platform': platform,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }),
+        action: 'saving notification token',
+      );
+      return;
+    }
+
+    _inMemoryDeviceTokens.putIfAbsent(cleanUser, () => {})[cleanDocId] = {
+      'token': cleanToken,
+      'platform': platform,
+      'updatedAt': _now(),
+    };
+  }
+
+  /// Removes a single signed-out/stale device token for [userId] without
+  /// touching tokens belonging to other devices.
+  Future<void> removeDeviceToken({
+    required String userId,
+    required String tokenDocId,
+  }) async {
+    final cleanUser = userId.trim();
+    final cleanDocId = tokenDocId.trim();
+    if (cleanUser.isEmpty || cleanUser == 'guest_user' || cleanDocId.isEmpty) {
+      return;
+    }
+
+    final firestore = _firestore;
+    if (firestore != null) {
+      await _withTimeout(
+        firestore
+            .collection('users')
+            .doc(cleanUser)
+            .collection('deviceTokens')
+            .doc(cleanDocId)
+            .delete(),
+        action: 'removing notification token',
+      );
+      return;
+    }
+
+    _inMemoryDeviceTokens[cleanUser]?.remove(cleanDocId);
+  }
+
+  /// Returns stored device token records for [userId] in in-memory test mode.
+  Map<String, Map<String, dynamic>> getInMemoryDeviceTokens(String userId) {
+    final map = _inMemoryDeviceTokens[userId.trim()];
+    if (map == null) return const {};
+    return Map.unmodifiable(map);
   }
 
   Stream<Group?> streamGroup(String groupId) {
@@ -805,7 +910,16 @@ class GroupService {
         throw Exception('Only the group creator can delete this group');
       }
 
-      // 1. Delete all related subcollections & invitations in safe batches first
+      // 1. Mark the group as deleting (creator-only irreversible flag) so rules
+      //    allow whole-group cleanup without weakening single-debt deletion rules.
+      if (data?['deleting'] != true) {
+        await _withTimeout(
+          groupRef.update({'deleting': true}),
+          action: 'preparing group deletion',
+        );
+      }
+
+      // 2. Delete all related subcollections & invitations in safe batches first
       await _deleteQueryInBatches(firestore, groupRef.collection('debts'));
       await _deleteQueryInBatches(firestore, groupRef.collection('payments'));
       await _deleteQueryInBatches(firestore, groupRef.collection('expenses'));
@@ -817,7 +931,7 @@ class GroupService {
             .where('groupId', isEqualTo: cleanGroupId),
       );
 
-      // 2. Delete the group document last, only after related records succeeded
+      // 3. Delete the group document last, only after related records succeeded
       await _withTimeout(
         groupRef.delete(),
         action: 'deleting group',
@@ -870,12 +984,15 @@ class GroupService {
     }
     final firestore = _firestore;
     final token = _generateToken();
+    final nowUtc = _now().toUtc();
+    final expiresAtUtc = nowUtc.add(const Duration(hours: 24));
     if (firestore != null) {
       await _withTimeout(
         firestore.collection('invitations').doc(token).set({
           'groupId': groupId,
           'creatorId': creatorId,
           'createdAt': FieldValue.serverTimestamp(),
+          'expiresAt': Timestamp.fromDate(expiresAtUtc),
         }),
         action: 'creating invitation',
       );
@@ -890,9 +1007,35 @@ class GroupService {
       _inMemoryInvitations[token] = {
         'groupId': groupId,
         'creatorId': creatorId,
+        'createdAt': nowUtc,
+        'expiresAt': expiresAtUtc,
       };
     }
     return token;
+  }
+
+  /// Seeds an invitation record in in-memory mode (used by tests for expiry and
+  /// missing-expiry cases).
+  @visibleForTesting
+  void seedInvitationForTest({
+    required String token,
+    required String groupId,
+    required String creatorId,
+    DateTime? createdAt,
+    DateTime? expiresAt,
+  }) {
+    _inMemoryInvitations[token] = {
+      'groupId': groupId,
+      'creatorId': creatorId,
+      'createdAt': ?createdAt?.toUtc(),
+      'expiresAt': ?expiresAt?.toUtc(),
+    };
+  }
+
+  DateTime? _parseDynamicTimestamp(dynamic raw) {
+    if (raw is DateTime) return raw.toUtc();
+    if (raw is Timestamp) return raw.toDate().toUtc();
+    return null;
   }
 
   Future<void> joinGroupWithToken(
@@ -900,52 +1043,98 @@ class GroupService {
     String userId, {
     String? userName,
   }) async {
-    if (token.trim().isEmpty) throw Exception('Invalid invitation');
+    final cleanToken = token.trim();
+    if (cleanToken.isEmpty) throw Exception('Invalid invitation token.');
     if (userId.trim().isEmpty) throw Exception('User must be signed in');
 
     final cleanUserName = _cleanProfileName(userName, userId);
     final firestore = _firestore;
     if (firestore != null) {
-      final invRef = firestore.collection('invitations').doc(token);
+      final invRef = firestore.collection('invitations').doc(cleanToken);
       final invDoc = await _withTimeout(
-        invRef.get(),
+        invRef.get(const GetOptions(source: Source.server)),
         duration: _firestoreReachabilityTimeout,
         action: 'checking invitation',
       );
-      if (!invDoc.exists) throw Exception('Invalid invitation');
-      final groupId = invDoc.data()?['groupId'] as String?;
-      if (groupId == null) throw Exception('Malformed invitation');
+      if (!invDoc.exists) {
+        throw Exception('Invalid invitation token.');
+      }
+      final invData = invDoc.data();
+      final groupId = invData?['groupId'] as String?;
+      if (groupId == null || groupId.trim().isEmpty) {
+        throw Exception('Malformed invitation');
+      }
+
+      final createdAt = _parseDynamicTimestamp(invData?['createdAt']);
+      final expiresAt = _parseDynamicTimestamp(invData?['expiresAt']);
+      if (createdAt == null || expiresAt == null) {
+        throw Exception(
+          'This invitation token is missing a valid expiry. Ask a group member to create a new token.',
+        );
+      }
+      final maxAllowedExpiry = createdAt.add(const Duration(hours: 24));
+      final effectiveExpiry =
+          expiresAt.isBefore(maxAllowedExpiry) ? expiresAt : maxAllowedExpiry;
+      if (!_now().toUtc().isBefore(effectiveExpiry)) {
+        throw Exception(
+          'This invitation token has expired (tokens are valid for 24 hours). Ask a group member to create a new token.',
+        );
+      }
 
       final groupRef = firestore.collection('groups').doc(groupId);
       final activityRef = groupRef.collection('activities').doc(
-            GroupActivity.documentId(GroupActivityType.memberJoined, token),
+            GroupActivity.memberJoinedDocumentId(cleanToken, userId),
           );
 
       final groupUpdate = <String, dynamic>{
         'memberIds': FieldValue.arrayUnion([userId]),
-        'inviteToken': token,
+        'inviteToken': cleanToken,
       };
       if (cleanUserName != null) {
         groupUpdate['memberNames.$userId'] = cleanUserName;
       }
 
+      // Reusable token: do NOT delete invRef on join so others can join within 24 hours.
       final batch = firestore.batch();
       batch.update(groupRef, groupUpdate);
       batch.set(activityRef, {
         'groupId': groupId,
         'type': GroupActivityType.memberJoined.storageValue,
         'actorId': userId,
-        'recordId': token,
+        'recordId': cleanToken,
         'createdAt': FieldValue.serverTimestamp(),
       });
-      batch.delete(invRef);
-      await _withTimeout(
-        batch.commit(),
-        action: 'joining group',
-      );
+      try {
+        await _withTimeout(
+          batch.commit(),
+          action: 'joining group',
+        );
+      } on FirebaseException catch (e) {
+        if (e.code == 'permission-denied') {
+          throw Exception(
+            'This invitation token is invalid or has expired (tokens are valid for 24 hours). Ask a group member to create a new token.',
+          );
+        }
+        rethrow;
+      }
     } else {
-      final inv = _inMemoryInvitations[token];
-      if (inv == null) throw Exception('Invalid invitation');
+      final inv = _inMemoryInvitations[cleanToken];
+      if (inv == null) throw Exception('Invalid invitation token.');
+      final createdAt = _parseDynamicTimestamp(inv['createdAt']);
+      final expiresAt = _parseDynamicTimestamp(inv['expiresAt']);
+      if (createdAt == null || expiresAt == null) {
+        throw Exception(
+          'This invitation token is missing a valid expiry. Ask a group member to create a new token.',
+        );
+      }
+      final maxAllowedExpiry = createdAt.add(const Duration(hours: 24));
+      final effectiveExpiry =
+          expiresAt.isBefore(maxAllowedExpiry) ? expiresAt : maxAllowedExpiry;
+      if (!_now().toUtc().isBefore(effectiveExpiry)) {
+        throw Exception(
+          'This invitation token has expired (tokens are valid for 24 hours). Ask a group member to create a new token.',
+        );
+      }
       final groupId = inv['groupId'] as String;
       final idx = _inMemoryGroups.indexWhere((g) => g.id == groupId);
       if (idx == -1) throw Exception('Group not found');
@@ -972,15 +1161,15 @@ class GroupService {
       _getInMemoryController().add(List.unmodifiable(_inMemoryGroups));
       _recordInMemoryActivity(
         GroupActivity(
-          id: GroupActivity.documentId(GroupActivityType.memberJoined, token),
+          id: GroupActivity.memberJoinedDocumentId(cleanToken, userId),
           groupId: groupId,
           type: GroupActivityType.memberJoined,
           actorId: userId,
-          recordId: token,
-          createdAt: DateTime.now(),
+          recordId: cleanToken,
+          createdAt: _now(),
         ),
       );
-      _inMemoryInvitations.remove(token);
+      // Reusable token: keep inv in _inMemoryInvitations until it expires after 24 hours.
     }
   }
 
@@ -1000,7 +1189,7 @@ class GroupService {
     } else {
       final inv = _inMemoryInvitations[token];
       if (inv == null) throw Exception('Invalid invitation');
-      final groupId = inv['groupId']!;
+      final groupId = inv['groupId'] as String;
       final group = _inMemoryGroups.firstWhere(
         (g) => g.id == groupId,
         orElse: () => throw Exception('Group not found'),
@@ -1015,6 +1204,186 @@ class GroupService {
   // ---------------------------------------------------------------
   //  Debts Management
   // ---------------------------------------------------------------
+
+  /// Permanently deletes an open [debtId] if [userId] is the debt creator or
+  /// the group creator and the debt has no confirmed payment history.
+  ///
+  /// Any pending payment requests linked to the debt are cancelled atomically
+  /// in the same batch; confirmed payment history is never deleted.
+  Future<void> deleteDebt({
+    required String groupId,
+    required String debtId,
+    required String userId,
+  }) async {
+    final cleanGroupId = groupId.trim();
+    final cleanDebtId = debtId.trim();
+    final cleanUserId = userId.trim();
+    if (cleanGroupId.isEmpty || cleanDebtId.isEmpty || cleanUserId.isEmpty) {
+      throw Exception('Group ID, debt ID, and user ID are required');
+    }
+
+    final firestore = _firestore;
+    if (firestore != null) {
+      final groupRef = firestore.collection('groups').doc(cleanGroupId);
+      final groupDoc = await _withTimeout(
+        groupRef.get(const GetOptions(source: Source.server)),
+        duration: _firestoreReachabilityTimeout,
+        action: 'checking group',
+      );
+      if (!groupDoc.exists || groupDoc.data() == null) {
+        throw Exception('Group not found');
+      }
+      final group = Group.fromMap(groupDoc.id, groupDoc.data()!);
+      if (!group.memberIds.contains(cleanUserId)) {
+        throw Exception('You are not a member of this group');
+      }
+
+      final debtsSnap = await _withTimeout(
+        groupRef
+            .collection('debts')
+            .get(const GetOptions(source: Source.server)),
+        duration: _firestoreReachabilityTimeout,
+        action: 'loading group debts',
+      );
+      final debts =
+          debtsSnap.docs.map((d) => Debt.fromMap(d.id, d.data())).toList();
+      final debtIdx = debts.indexWhere((d) => d.id == cleanDebtId);
+      if (debtIdx == -1) {
+        throw Exception('Debt not found');
+      }
+      final debt = debts[debtIdx];
+
+      final isAuthorized =
+          cleanUserId == debt.creatorId || cleanUserId == group.creatorId;
+      if (!isAuthorized) {
+        throw Exception('Only the debt creator or group creator can delete this debt.');
+      }
+      if (!debt.isOpen || debt.hasOffset) {
+        throw Exception('Only open debts with no offsets can be deleted.');
+      }
+
+      final paymentsSnap = await _withTimeout(
+        groupRef
+            .collection('payments')
+            .get(const GetOptions(source: Source.server)),
+        duration: _firestoreReachabilityTimeout,
+        action: 'checking payment history',
+      );
+      final payments =
+          paymentsSnap.docs.map((p) => Payment.fromMap(p.id, p.data())).toList();
+      final remainingByDebtId = Debt.calculateRemainingDebtAmounts(
+        debts,
+        payments,
+      );
+      final remaining = remainingByDebtId[debt.id] ?? debt.effectiveOpenAmount;
+      final hasLinkedConfirmed = debt.hasConfirmedPayment ||
+          payments.any((p) => p.isConfirmed && p.debtId == debt.id) ||
+          (remaining - debt.effectiveOpenAmount).abs() > 0.005;
+      if (hasLinkedConfirmed) {
+        throw Exception(
+          'This debt cannot be deleted because it already has confirmed payment history.',
+        );
+      }
+
+      final linkedPending = payments.where(
+        (p) =>
+            p.isPending &&
+            (p.debtId == debt.id ||
+                (p.debtId == null &&
+                    p.payerId == debt.debtorId &&
+                    p.recipientId == debt.creditorId)),
+      );
+
+      final batch = firestore.batch();
+      for (final p in linkedPending) {
+        batch.update(groupRef.collection('payments').doc(p.id), {
+          'status': 'cancelled',
+          'cancelledBy': cleanUserId,
+          'cancelledAt': FieldValue.serverTimestamp(),
+          'cancelledForDebtId': debt.id,
+        });
+      }
+      batch.delete(groupRef.collection('debts').doc(debt.id));
+
+      await _withTimeout(
+        batch.commit(),
+        action: 'deleting debt',
+      );
+      return;
+    }
+
+    // In-memory implementation
+    final group = _findInMemoryGroup(cleanGroupId);
+    if (group == null) throw Exception('Group not found');
+    if (!group.memberIds.contains(cleanUserId)) {
+      throw Exception('You are not a member of this group');
+    }
+
+    final debts = _inMemoryDebts[cleanGroupId];
+    if (debts == null) throw Exception('Debt not found');
+    final debtIdx = debts.indexWhere((d) => d.id == cleanDebtId);
+    if (debtIdx == -1) throw Exception('Debt not found');
+    final debt = debts[debtIdx];
+
+    final isAuthorized =
+        cleanUserId == debt.creatorId || cleanUserId == group.creatorId;
+    if (!isAuthorized) {
+      throw Exception('Only the debt creator or group creator can delete this debt.');
+    }
+    if (!debt.isOpen || debt.hasOffset) {
+      throw Exception('Only open debts with no offsets can be deleted.');
+    }
+
+    final payments = _inMemoryPayments[cleanGroupId] ?? <Payment>[];
+    final remainingByDebtId = Debt.calculateRemainingDebtAmounts(
+      debts,
+      payments,
+    );
+    final remaining = remainingByDebtId[debt.id] ?? debt.effectiveOpenAmount;
+    final hasLinkedConfirmed = debt.hasConfirmedPayment ||
+        payments.any((p) => p.isConfirmed && p.debtId == debt.id) ||
+        (remaining - debt.effectiveOpenAmount).abs() > 0.005;
+    if (hasLinkedConfirmed) {
+      throw Exception(
+        'This debt cannot be deleted because it already has confirmed payment history.',
+      );
+    }
+
+    final now = _now();
+    var paymentsChanged = false;
+    for (int i = 0; i < payments.length; i++) {
+      final p = payments[i];
+      final matches = p.isPending &&
+          (p.debtId == debt.id ||
+              (p.debtId == null &&
+                  p.payerId == debt.debtorId &&
+                  p.recipientId == debt.creditorId));
+      if (!matches) continue;
+      payments[i] = Payment(
+        id: p.id,
+        groupId: p.groupId,
+        payerId: p.payerId,
+        recipientId: p.recipientId,
+        amount: p.amount,
+        status: 'cancelled',
+        createdBy: p.createdBy,
+        createdAt: p.createdAt,
+        cancelledBy: cleanUserId,
+        cancelledAt: now,
+        note: p.note,
+        debtId: p.debtId,
+        cancelledForDebtId: debt.id,
+      );
+      paymentsChanged = true;
+    }
+
+    debts.removeAt(debtIdx);
+    _getInMemoryDebtController(cleanGroupId).add(List.unmodifiable(debts));
+    if (paymentsChanged) {
+      _getInMemoryPaymentController(cleanGroupId)
+          .add(List.unmodifiable(payments));
+    }
+  }
 
   List<Debt>? getInitialDebts(String groupId) {
     if (_firestore == null) {
@@ -1631,6 +2000,7 @@ class GroupService {
     required String recipientId,
     required double amount,
     String? note,
+    String? debtId,
   }) async {
     if (amount <= 0) {
       throw Exception('Payment amount must be positive');
@@ -1645,9 +2015,11 @@ class GroupService {
     }
 
     final firestore = _firestore;
-    final now = DateTime.now();
+    final now = _now();
     final cleanNote =
         (note != null && note.trim().isNotEmpty) ? note.trim() : null;
+    final cleanDebtId =
+        (debtId != null && debtId.trim().isNotEmpty) ? debtId.trim() : null;
 
     if (firestore != null) {
       final groupRef = firestore.collection('groups').doc(groupId);
@@ -1669,6 +2041,7 @@ class GroupService {
         'createdBy': payerId,
         'createdAt': FieldValue.serverTimestamp(),
         'note': ?cleanNote,
+        'debtId': ?cleanDebtId,
       });
       batch.set(activityRef, {
         'groupId': groupId,
@@ -1697,6 +2070,7 @@ class GroupService {
         createdBy: payerId,
         createdAt: now,
         note: cleanNote,
+        debtId: cleanDebtId,
       );
     }
 
@@ -1713,6 +2087,7 @@ class GroupService {
       createdBy: payerId,
       createdAt: now,
       note: cleanNote,
+      debtId: cleanDebtId,
     );
 
     final list = _inMemoryPayments.putIfAbsent(groupId, () => []);
@@ -1761,6 +2136,27 @@ class GroupService {
             ),
           );
 
+      // Pre-load candidate debts so the transaction can atomically mark every
+      // debt covered by this confirmation as having confirmed payment history.
+      final debtsSnap = await _withTimeout(
+        groupRef
+            .collection('debts')
+            .get(const GetOptions(source: Source.server)),
+        duration: _firestoreReachabilityTimeout,
+        action: 'checking debts for confirmation',
+      );
+      final paymentsSnap = await _withTimeout(
+        groupRef
+            .collection('payments')
+            .get(const GetOptions(source: Source.server)),
+        duration: _firestoreReachabilityTimeout,
+        action: 'checking payments for confirmation',
+      );
+      final initialDebts =
+          debtsSnap.docs.map((d) => Debt.fromMap(d.id, d.data())).toList();
+      final initialPayments =
+          paymentsSnap.docs.map((p) => Payment.fromMap(p.id, p.data())).toList();
+
       await _withTimeout(
         firestore.runTransaction((transaction) async {
           final paymentSnap = await transaction.get(paymentRef);
@@ -1774,6 +2170,57 @@ class GroupService {
           if (existing.recipientId != userId) {
             throw Exception('Only the named recipient can confirm this payment');
           }
+
+          final candidateDebts = initialDebts
+              .where(
+                (d) =>
+                    d.isOpen &&
+                    d.debtorId == existing.payerId &&
+                    d.creditorId == existing.recipientId &&
+                    !d.hasConfirmedPayment,
+              )
+              .toList();
+          final touchedDebtRefs = <DocumentReference<Map<String, dynamic>>>[];
+          if (candidateDebts.isNotEmpty) {
+            final freshCandidates = <Debt>[];
+            for (final cand in candidateDebts) {
+              final dSnap =
+                  await transaction.get(groupRef.collection('debts').doc(cand.id));
+              if (dSnap.exists && dSnap.data() != null) {
+                freshCandidates.add(Debt.fromMap(dSnap.id, dSnap.data()!));
+              }
+            }
+            final beforeRem = Debt.calculateRemainingDebtAmounts(
+              freshCandidates,
+              initialPayments,
+            );
+            final confirmedCopy = Payment(
+              id: existing.id,
+              groupId: existing.groupId,
+              payerId: existing.payerId,
+              recipientId: existing.recipientId,
+              amount: existing.amount,
+              status: 'confirmed',
+              createdBy: existing.createdBy,
+              createdAt: existing.createdAt,
+              confirmedBy: userId,
+              debtId: existing.debtId,
+            );
+            final afterRem = Debt.calculateRemainingDebtAmounts(
+              freshCandidates,
+              [...initialPayments, confirmedCopy],
+            );
+            for (final d in freshCandidates) {
+              final linked = existing.debtId != null && existing.debtId == d.id;
+              final reduced = ((beforeRem[d.id] ?? d.effectiveOpenAmount) -
+                      (afterRem[d.id] ?? d.effectiveOpenAmount)) >
+                  0.005;
+              if (linked || reduced) {
+                touchedDebtRefs.add(groupRef.collection('debts').doc(d.id));
+              }
+            }
+          }
+
           final cleanNote =
               (existing.note != null && existing.note!.trim().isNotEmpty)
                   ? existing.note!.trim()
@@ -1784,6 +2231,12 @@ class GroupService {
             'confirmedBy': userId,
             'confirmedAt': FieldValue.serverTimestamp(),
           });
+          for (final debtRef in touchedDebtRefs) {
+            transaction.update(debtRef, {
+              'hasConfirmedPayment': true,
+              'confirmedPaymentId': paymentId,
+            });
+          }
           transaction.set(activityRef, {
             'groupId': groupId,
             'type': GroupActivityType.paymentConfirmed.storageValue,
@@ -1816,7 +2269,10 @@ class GroupService {
     }
     _assertInMemoryMemberIfGroupExists(groupId, userId, role: 'Recipient');
 
-    final confirmedAt = DateTime.now();
+    final debtsList = _inMemoryDebts[groupId] ?? <Debt>[];
+    final beforeRem = Debt.calculateRemainingDebtAmounts(debtsList, list);
+
+    final confirmedAt = _now();
     list[idx] = Payment(
       id: existing.id,
       groupId: existing.groupId,
@@ -1829,7 +2285,29 @@ class GroupService {
       confirmedBy: userId,
       confirmedAt: confirmedAt,
       note: existing.note,
+      debtId: existing.debtId,
     );
+    final afterRem = Debt.calculateRemainingDebtAmounts(debtsList, list);
+    var debtsChanged = false;
+    for (int i = 0; i < debtsList.length; i++) {
+      final d = debtsList[i];
+      if (!d.isOpen || d.hasConfirmedPayment) continue;
+      if (d.debtorId != existing.payerId ||
+          d.creditorId != existing.recipientId) {
+        continue;
+      }
+      final linked = existing.debtId != null && existing.debtId == d.id;
+      final reduced = ((beforeRem[d.id] ?? d.effectiveOpenAmount) -
+              (afterRem[d.id] ?? d.effectiveOpenAmount)) >
+          0.005;
+      if (linked || reduced) {
+        debtsList[i] = d.copyWith(hasConfirmedPayment: true);
+        debtsChanged = true;
+      }
+    }
+    if (debtsChanged) {
+      _getInMemoryDebtController(groupId).add(List.unmodifiable(debtsList));
+    }
     _getInMemoryPaymentController(groupId).add(List.unmodifiable(list));
     _recordInMemoryActivity(
       GroupActivity(
@@ -2840,139 +3318,210 @@ class GroupService {
 
     if (firestore != null) {
       final offsetRef = firestore.collection('debtOffsets').doc(cleanReqId);
-      final snap = await offsetRef
+      final initialSnap = await offsetRef
           .get(const GetOptions(source: Source.server))
           .timeout(_firestoreReachabilityTimeout);
-      if (!snap.exists || snap.data() == null) {
+      if (!initialSnap.exists || initialSnap.data() == null) {
         throw Exception('This offset request no longer exists.');
       }
 
-      final req = DebtOffsetRequest.fromMap(snap.id, snap.data()!);
-      if (!req.isPending) {
-        throw Exception('This offset request is already ${req.status}.');
+      final initialReq =
+          DebtOffsetRequest.fromMap(initialSnap.id, initialSnap.data()!);
+      if (!initialReq.isPending) {
+        throw Exception(
+          'This offset request is already ${initialReq.status}.',
+        );
       }
-      if (!req.participantIds.contains(cleanUserId)) {
+      if (!initialReq.participantIds.contains(cleanUserId)) {
         throw Exception('You are not a participant in this offset request.');
       }
-      if (cleanUserId == req.requesterId) {
+      if (cleanUserId == initialReq.requesterId) {
         throw Exception('The requester has already approved this request.');
       }
 
-      if (!accept) {
-        await offsetRef
-            .update({
-              'approvals.$cleanUserId': DebtOffsetApproval.declined,
-              'status': DebtOffsetStatus.declined,
-              'respondedBy': cleanUserId,
-              'updatedAt': FieldValue.serverTimestamp(),
-            })
-            .timeout(_firestoreWriteTimeout);
-        return const DebtOffsetActionResult(
-          outcome: DebtOffsetActionOutcome.declined,
-          message: 'Offset request declined. No debts were changed.',
-        );
+      // Pre-load payments per group from the server for remaining-amount checks;
+      // groups, offset request, and every affected debt are re-read inside the
+      // atomic transaction below.
+      final paymentsByGroup = <String, List<Payment>>{};
+      if (accept) {
+        for (final groupId in initialReq.groupIds) {
+          final paymentSnap = await firestore
+              .collection('groups')
+              .doc(groupId)
+              .collection('payments')
+              .get(const GetOptions(source: Source.server))
+              .timeout(_firestoreReachabilityTimeout);
+          paymentsByGroup[groupId] = paymentSnap.docs
+              .map((p) => Payment.fromMap(p.id, p.data()))
+              .toList();
+        }
       }
 
-      // Re-validate live debts, payments, and membership before accepting
-      final liveState = await _loadLiveOffsetStateFirestore(
-        firestore,
-        req.groupIds,
-      );
-      final staleReason = validateOffsetRequestAgainstLiveState(
-        request: req,
-        liveGroupsById: liveState.groupsById,
-        liveDebtsByGroup: liveState.debtsByGroup,
-        livePaymentsByGroup: liveState.paymentsByGroup,
-      );
-      if (staleReason != null) {
-        await offsetRef
-            .update({
+      try {
+        return await firestore
+            .runTransaction<DebtOffsetActionResult>((tx) async {
+          final snap = await tx.get(offsetRef);
+          if (!snap.exists || snap.data() == null) {
+            throw Exception('This offset request no longer exists.');
+          }
+          final req = DebtOffsetRequest.fromMap(snap.id, snap.data()!);
+          if (!req.isPending) {
+            throw Exception('This offset request is already ${req.status}.');
+          }
+          if (!req.participantIds.contains(cleanUserId)) {
+            throw Exception(
+              'You are not a participant in this offset request.',
+            );
+          }
+          if (cleanUserId == req.requesterId) {
+            throw Exception(
+              'The requester has already approved this request.',
+            );
+          }
+
+          if (!accept) {
+            tx.update(offsetRef, {
+              'approvals.$cleanUserId': DebtOffsetApproval.rejected,
+              'status': DebtOffsetStatus.rejected,
+              'respondedBy': cleanUserId,
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
+            return const DebtOffsetActionResult(
+              outcome: DebtOffsetActionOutcome.rejected,
+              message: 'Offset request rejected. No debts were changed.',
+            );
+          }
+
+          // Re-read every involved group and affected debt inside the transaction
+          // (all reads before writes) so concurrent payments/deletes/double-applies
+          // cannot corrupt balances.
+          final liveGroupsById = <String, Group>{};
+          for (final groupId in req.groupIds) {
+            final groupDoc =
+                await tx.get(firestore.collection('groups').doc(groupId));
+            if (groupDoc.exists && groupDoc.data() != null) {
+              liveGroupsById[groupId] =
+                  Group.fromMap(groupDoc.id, groupDoc.data()!);
+            }
+          }
+
+          final liveDebtsByGroup = <String, List<Debt>>{};
+          for (final alloc in req.allocations) {
+            final debtDoc = await tx.get(
+              firestore
+                  .collection('groups')
+                  .doc(alloc.groupId)
+                  .collection('debts')
+                  .doc(alloc.debtId),
+            );
+            if (debtDoc.exists && debtDoc.data() != null) {
+              liveDebtsByGroup
+                  .putIfAbsent(alloc.groupId, () => [])
+                  .add(Debt.fromMap(debtDoc.id, debtDoc.data()!));
+            }
+          }
+
+          final staleReason = validateOffsetRequestAgainstLiveState(
+            request: req,
+            liveGroupsById: liveGroupsById,
+            liveDebtsByGroup: liveDebtsByGroup,
+            livePaymentsByGroup: paymentsByGroup,
+          );
+          if (staleReason != null) {
+            tx.update(offsetRef, {
               'status': DebtOffsetStatus.outdated,
               'respondedBy': cleanUserId,
               'statusReason': staleReason,
               'updatedAt': FieldValue.serverTimestamp(),
-            })
-            .timeout(_firestoreWriteTimeout);
-        return DebtOffsetActionResult(
-          outcome: DebtOffsetActionOutcome.outdated,
-          message:
-              'Request is out of date: $staleReason No debts were changed.',
-        );
-      }
+            });
+            return DebtOffsetActionResult(
+              outcome: DebtOffsetActionOutcome.outdated,
+              message:
+                  'Request is out of date: $staleReason No debts were changed.',
+            );
+          }
 
-      final othersAlreadyAccepted = req.participantIds
-          .where((id) => id != cleanUserId)
-          .every((id) => req.approvalFor(id) == DebtOffsetApproval.accepted);
+          final othersAlreadyAccepted = req.participantIds
+              .where((id) => id != cleanUserId)
+              .every(
+                (id) => req.approvalFor(id) == DebtOffsetApproval.accepted,
+              );
 
-      if (!othersAlreadyAccepted) {
-        await offsetRef
-            .update({
+          if (!othersAlreadyAccepted) {
+            tx.update(offsetRef, {
               'approvals.$cleanUserId': DebtOffsetApproval.accepted,
               'updatedAt': FieldValue.serverTimestamp(),
-            })
-            .timeout(_firestoreWriteTimeout);
-        return const DebtOffsetActionResult(
-          outcome: DebtOffsetActionOutcome.acceptedPending,
-          message:
-              'Accepted. Waiting for the third member to accept before changing any debts.',
-        );
-      }
+            });
+            return const DebtOffsetActionResult(
+              outcome: DebtOffsetActionOutcome.acceptedPending,
+              message:
+                  'Accepted. Waiting for the third member to accept before changing any debts.',
+            );
+          }
 
-      // All three participants have now accepted: apply atomically across debts and activities
-      final batch = firestore.batch();
-      batch.update(offsetRef, {
-        'approvals.$cleanUserId': DebtOffsetApproval.accepted,
-        'status': DebtOffsetStatus.applied,
-        'respondedBy': cleanUserId,
-        'appliedAt': FieldValue.serverTimestamp(),
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
+          // All three participants have now accepted: apply atomically.
+          tx.update(offsetRef, {
+            'approvals.$cleanUserId': DebtOffsetApproval.accepted,
+            'status': DebtOffsetStatus.applied,
+            'respondedBy': cleanUserId,
+            'appliedAt': FieldValue.serverTimestamp(),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
 
-      for (final alloc in req.allocations) {
-        final debtRef = firestore
-            .collection('groups')
-            .doc(alloc.groupId)
-            .collection('debts')
-            .doc(alloc.debtId);
-        final newOffset = double.parse(
-          (alloc.expectedPriorOffsetAmount + alloc.offsetAmount)
-              .toStringAsFixed(2),
-        );
-        batch.update(debtRef, {
-          'offsetAmount': newOffset,
-          'status': alloc.settlesDebtFully ? 'settled_by_offset' : 'open',
-          if (alloc.settlesDebtFully) 'settledBy': 'debt_offset',
-          'lastOffsetRequestId': req.id,
-          'offsetAt': FieldValue.serverTimestamp(),
-        });
-      }
+          for (final alloc in req.allocations) {
+            final debtRef = firestore
+                .collection('groups')
+                .doc(alloc.groupId)
+                .collection('debts')
+                .doc(alloc.debtId);
+            final newOffset = double.parse(
+              (alloc.expectedPriorOffsetAmount + alloc.offsetAmount)
+                  .toStringAsFixed(2),
+            );
+            tx.update(debtRef, {
+              'offsetAmount': newOffset,
+              'status': alloc.settlesDebtFully ? 'settled_by_offset' : 'open',
+              if (alloc.settlesDebtFully) 'settledBy': 'debt_offset',
+              'lastOffsetRequestId': req.id,
+              'offsetAt': FieldValue.serverTimestamp(),
+            });
+          }
 
-      final orderedGroupNames = [
-        for (final gid in req.groupIds)
-          liveState.groupsById[gid]?.name ?? req.groupNames[gid] ?? 'Group',
-      ];
-      for (final groupId in req.groupIds) {
-        final activityRef = firestore
-            .collection('groups')
-            .doc(groupId)
-            .collection('activities')
-            .doc(GroupActivity.documentId(GroupActivityType.debtOffset, req.id));
-        batch.set(activityRef, {
-          'groupId': groupId,
-          'type': GroupActivityType.debtOffset.storageValue,
-          'actorId': cleanUserId,
-          'recordId': req.id,
-          'amount': req.offsetAmount,
-          'currency': req.currency,
-          'participantIds': req.participantIds,
-          'affectedGroupIds': req.groupIds,
-          'affectedGroupNames': orderedGroupNames,
-          'createdAt': FieldValue.serverTimestamp(),
-        });
-      }
+          final orderedGroupNames = [
+            for (final gid in req.groupIds)
+              liveGroupsById[gid]?.name ?? req.groupNames[gid] ?? 'Group',
+          ];
+          for (final groupId in req.groupIds) {
+            final activityRef = firestore
+                .collection('groups')
+                .doc(groupId)
+                .collection('activities')
+                .doc(
+                  GroupActivity.documentId(
+                    GroupActivityType.debtOffset,
+                    req.id,
+                  ),
+                );
+            tx.set(activityRef, {
+              'groupId': groupId,
+              'type': GroupActivityType.debtOffset.storageValue,
+              'actorId': cleanUserId,
+              'recordId': req.id,
+              'amount': req.offsetAmount,
+              'currency': req.currency,
+              'participantIds': req.participantIds,
+              'affectedGroupIds': req.groupIds,
+              'affectedGroupNames': orderedGroupNames,
+              'createdAt': FieldValue.serverTimestamp(),
+            });
+          }
 
-      try {
-        await batch.commit().timeout(_firestoreWriteTimeout);
+          return const DebtOffsetActionResult(
+            outcome: DebtOffsetActionOutcome.applied,
+            message:
+                'Debt offset applied! All affected balances have been updated.',
+          );
+        }).timeout(_firestoreWriteTimeout);
       } on TimeoutException {
         throw Exception(
           'Applying the offset timed out. Check your connection and try again.',
@@ -2980,11 +3529,6 @@ class GroupService {
       } on FirebaseException catch (e) {
         throw Exception(formatFirestoreError(e, stage: 'applying debt offset'));
       }
-
-      return const DebtOffsetActionResult(
-        outcome: DebtOffsetActionOutcome.applied,
-        message: 'Debt offset applied! All affected balances have been updated.',
-      );
     }
 
     // In-memory implementation
@@ -3005,18 +3549,18 @@ class GroupService {
 
     if (!accept) {
       final updatedApprovals = Map<String, String>.from(req.approvals)
-        ..[cleanUserId] = DebtOffsetApproval.declined;
+        ..[cleanUserId] = DebtOffsetApproval.rejected;
       final updated = req.copyWith(
         approvals: Map.unmodifiable(updatedApprovals),
-        status: DebtOffsetStatus.declined,
+        status: DebtOffsetStatus.rejected,
         respondedBy: cleanUserId,
         updatedAt: now,
       );
       _inMemoryOffsetRequests[idx] = updated;
       _emitInMemoryOffsets();
       return DebtOffsetActionResult(
-        outcome: DebtOffsetActionOutcome.declined,
-        message: 'Offset request declined. No debts were changed.',
+        outcome: DebtOffsetActionOutcome.rejected,
+        message: 'Offset request rejected. No debts were changed.',
         request: updated,
       );
     }

@@ -287,7 +287,13 @@ void main() {
     await tester.tap(find.text('Payment reminders'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Payment reminders'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text('Payment reminders'),
+      ),
+      findsOneWidget,
+    );
     expect(find.text('Every 14 days'), findsOneWidget);
 
     await tester.tap(find.text('Custom'));
@@ -1128,5 +1134,131 @@ void main() {
       ),
       hasLength(1),
     );
+  });
+
+  testWidgets(
+      'Delete debt shows confirmation with linked pending payment notice, deletes on confirm, and hides when unauthorized or confirmed payment exists',
+      (tester) async {
+    final service = GroupService();
+    final group = await service.createGroup(
+      name: 'Colombo Stay',
+      kind: GroupKind.shared,
+      creatorId: 'uid_creator',
+      creatorName: 'Alice',
+      currency: 'LKR',
+    );
+    final token = await service.createInvitation(
+      groupId: group.id,
+      creatorId: 'uid_creator',
+    );
+    await service.joinGroupWithToken(token, 'uid_bob', userName: 'Bob');
+    await service.joinGroupWithToken(token, 'uid_carol', userName: 'Carol');
+
+    final openDebt = await service.addDebt(
+      groupId: group.id,
+      debtorId: 'uid_carol',
+      creditorId: 'uid_bob',
+      amount: 250,
+      note: 'Coffee',
+      creatorId: 'uid_bob',
+    );
+    final pendingPayment = await service.requestPayment(
+      groupId: group.id,
+      payerId: 'uid_carol',
+      recipientId: 'uid_bob',
+      amount: 250,
+      debtId: openDebt.id,
+    );
+
+    final latestGroup = service.getInitialGroup(group.id)!;
+
+    // Non-creator member (Carol) cannot see delete debt button.
+    await tester.pumpWidget(
+      MaterialApp(
+        key: const ValueKey('carol_view'),
+        home: GroupDetailsScreen(
+          group: latestGroup,
+          groupService: service,
+          authService: TestAuthService(
+            testUser: FakeUser(uid: 'uid_carol', displayName: 'Carol'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Delete debt'), findsNothing);
+
+    // Debt creator (Bob) sees delete button, confirms dialog, and pending request is cancelled.
+    await tester.pumpWidget(
+      MaterialApp(
+        key: const ValueKey('bob_view'),
+        home: GroupDetailsScreen(
+          group: latestGroup,
+          groupService: service,
+          authService: TestAuthService(
+            testUser: FakeUser(uid: 'uid_bob', displayName: 'Bob'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Delete debt'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Delete debt'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete debt?'), findsOneWidget);
+    expect(find.textContaining('LKR 250'), findsWidgets);
+    expect(find.textContaining('Note: Coffee'), findsOneWidget);
+    expect(
+      find.textContaining('1 pending payment request linked to this debt'),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete debt'));
+    await tester.pumpAndSettle();
+
+    expect(service.getInitialDebts(group.id), isEmpty);
+    final cancelled = service
+        .getInitialPayments(group.id)!
+        .firstWhere((p) => p.id == pendingPayment.id);
+    expect(cancelled.status, 'cancelled');
+    expect(cancelled.cancelledForDebtId, openDebt.id);
+
+    // Confirmed payment history hides delete action even for the group creator.
+    final paidDebt = await service.addDebt(
+      groupId: group.id,
+      debtorId: 'uid_bob',
+      creditorId: 'uid_creator',
+      amount: 400,
+      note: 'Hotel',
+      creatorId: 'uid_creator',
+    );
+    final p2 = await service.requestPayment(
+      groupId: group.id,
+      payerId: 'uid_bob',
+      recipientId: 'uid_creator',
+      amount: 100,
+      debtId: paidDebt.id,
+    );
+    await service.confirmPayment(
+      groupId: group.id,
+      paymentId: p2.id,
+      userId: 'uid_creator',
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        key: const ValueKey('creator_paid_view'),
+        home: GroupDetailsScreen(
+          group: latestGroup,
+          groupService: service,
+          authService: TestAuthService(
+            testUser: FakeUser(uid: 'uid_creator', displayName: 'Alice'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Delete debt'), findsNothing);
   });
 }

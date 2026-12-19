@@ -100,6 +100,7 @@ function intVal(v) { return { integerValue: String(v) }; }
 function boolVal(v) { return { booleanValue: v }; }
 function arr(vs) { return { arrayValue: { values: vs } }; }
 function map(obj) { return { mapValue: { fields: obj } }; }
+function ts(date) { return { timestampValue: date.toISOString() }; }
 
 function setWrite(path, fields, serverTimeFields = []) {
   const write = {
@@ -160,7 +161,11 @@ async function runTest(name, fn) {
   }
 }
 
-await runTest('1. Invitations + Atomic 3-write join batch (group update + member_joined + delete consumed token)', async () => {
+await runTest('1. Invitations + Reusable 24h join batch (group update + member_joined_{token}_{uid} + expiry checks)', async () => {
+  const now = new Date();
+  const in24h = ts(new Date(now.getTime() + 24 * 60 * 60 * 1000));
+  const in48h = ts(new Date(now.getTime() + 48 * 60 * 60 * 1000));
+
   // Alice creates Trip group with her own memberNames and supported currency
   assertOk(
     await commit('alice', [
@@ -185,28 +190,50 @@ await runTest('1. Invitations + Atomic 3-write join batch (group update + member
     await commit('outsider', [
       setWrite(
         'invitations/BADTOK123456',
-        { groupId: str('g1'), creatorId: str('outsider') },
+        { groupId: str('g1'), creatorId: str('outsider'), expiresAt: in24h },
         ['createdAt']
       ),
     ]),
     'outsider cannot create invitation'
   );
 
-  // Alice creates two invitations: TOK_USED_001 and TOK_OTHER_02
-  assertOk(
+  // Missing expiresAt or forged far-future expiresAt -> DENY
+  assertDenied(
     await commit('alice', [
       setWrite(
-        'invitations/TOK_USED_001',
-        { groupId: str('g1'), creatorId: str('alice') },
-        ['createdAt']
-      ),
-      setWrite(
-        'invitations/TOK_OTHER_02',
+        'invitations/NO_EXP_TOK01',
         { groupId: str('g1'), creatorId: str('alice') },
         ['createdAt']
       ),
     ]),
-    'alice creates invitations'
+    'invitation missing expiresAt denied'
+  );
+  assertDenied(
+    await commit('alice', [
+      setWrite(
+        'invitations/LONG_EXP_001',
+        { groupId: str('g1'), creatorId: str('alice'), expiresAt: in48h },
+        ['createdAt']
+      ),
+    ]),
+    'invitation with forged 48h expiresAt denied'
+  );
+
+  // Alice creates two valid 24h invitations: TOK_USED_001 and TOK_OTHER_02
+  assertOk(
+    await commit('alice', [
+      setWrite(
+        'invitations/TOK_USED_001',
+        { groupId: str('g1'), creatorId: str('alice'), expiresAt: in24h },
+        ['createdAt']
+      ),
+      setWrite(
+        'invitations/TOK_OTHER_02',
+        { groupId: str('g1'), creatorId: str('alice'), expiresAt: in24h },
+        ['createdAt']
+      ),
+    ]),
+    'alice creates valid 24h invitations'
   );
 
   // Signed-in user can get single invite, cannot list or update invitations
@@ -222,7 +249,7 @@ await runTest('1. Invitations + Atomic 3-write join batch (group update + member
   // Outsider cannot delete an invitation
   assertDenied(await deleteDoc('outsider', 'invitations/TOK_USED_001'), 'outsider cannot delete invitation');
 
-  // Bob CANNOT delete TOK_OTHER_02 while joining with TOK_USED_001
+  // Bob CANNOT delete TOK_USED_001 or TOK_OTHER_02 while joining
   assertDenied(
     await commit('bob', [
       updateWrite(
@@ -235,7 +262,7 @@ await runTest('1. Invitations + Atomic 3-write join batch (group update + member
         ['memberIds', 'inviteToken', 'memberNames']
       ),
       setWrite(
-        'groups/g1/activities/member_joined_TOK_USED_001',
+        'groups/g1/activities/member_joined_TOK_USED_001_bob',
         {
           groupId: str('g1'),
           type: str('member_joined'),
@@ -244,9 +271,9 @@ await runTest('1. Invitations + Atomic 3-write join batch (group update + member
         },
         ['createdAt']
       ),
-      deleteWrite('invitations/TOK_OTHER_02'),
+      deleteWrite('invitations/TOK_USED_001'),
     ]),
-    'bob cannot delete a different invite token in join batch'
+    'joining user cannot delete reusable invitation token'
   );
 
   // Bob CANNOT attach actorName to claim another member's display name on member_joined
@@ -262,7 +289,7 @@ await runTest('1. Invitations + Atomic 3-write join batch (group update + member
         ['memberIds', 'inviteToken', 'memberNames']
       ),
       setWrite(
-        'groups/g1/activities/member_joined_TOK_USED_001',
+        'groups/g1/activities/member_joined_TOK_USED_001_bob',
         {
           groupId: str('g1'),
           type: str('member_joined'),
@@ -272,12 +299,11 @@ await runTest('1. Invitations + Atomic 3-write join batch (group update + member
         },
         ['createdAt']
       ),
-      deleteWrite('invitations/TOK_USED_001'),
     ]),
     'member_joined rejects actorName'
   );
 
-  // Valid atomic 3-write join batch -> ALLOW (group update + member_joined + delete TOK_USED_001)
+  // Valid atomic 2-write join batch for Bob (token is NOT deleted) -> ALLOW
   assertOk(
     await commit('bob', [
       updateWrite(
@@ -290,7 +316,7 @@ await runTest('1. Invitations + Atomic 3-write join batch (group update + member
         ['memberIds', 'inviteToken', 'memberNames']
       ),
       setWrite(
-        'groups/g1/activities/member_joined_TOK_USED_001',
+        'groups/g1/activities/member_joined_TOK_USED_001_bob',
         {
           groupId: str('g1'),
           type: str('member_joined'),
@@ -299,24 +325,24 @@ await runTest('1. Invitations + Atomic 3-write join batch (group update + member
         },
         ['createdAt']
       ),
-      deleteWrite('invitations/TOK_USED_001'),
     ]),
-    'bob atomic 3-write join batch succeeds'
+    'bob reusable join batch succeeds'
   );
 
-  // Consumed token is gone -> Charlie cannot reuse TOK_USED_001
-  assertDenied(
+  // Charlie CAN reuse the same valid 24h token TOK_USED_001 -> ALLOW
+  assertOk(
     await commit('charlie', [
       updateWrite(
         'groups/g1',
         {
           memberIds: arr([str('alice'), str('bob'), str('charlie')]),
           inviteToken: str('TOK_USED_001'),
+          memberNames: map({ alice: str('Alice'), bob: str('Bob'), charlie: str('Charlie') }),
         },
-        ['memberIds', 'inviteToken']
+        ['memberIds', 'inviteToken', 'memberNames']
       ),
       setWrite(
-        'groups/g1/activities/member_joined_TOK_USED_001',
+        'groups/g1/activities/member_joined_TOK_USED_001_charlie',
         {
           groupId: str('g1'),
           type: str('member_joined'),
@@ -326,7 +352,72 @@ await runTest('1. Invitations + Atomic 3-write join batch (group update + member
         ['createdAt']
       ),
     ]),
-    'consumed token cannot be reused'
+    'charlie reuses same valid 24h token'
+  );
+
+  // Seed expired invitation (25h old) and legacy invitation missing expiresAt
+  const created25hAgo = ts(new Date(now.getTime() - 25 * 60 * 60 * 1000));
+  const expired1hAgo = ts(new Date(now.getTime() - 1 * 60 * 60 * 1000));
+  await commit(null, [
+    setWrite('invitations/TOK_EXPIRED_1', {
+      groupId: str('g1'),
+      creatorId: str('alice'),
+      createdAt: created25hAgo,
+      expiresAt: expired1hAgo,
+    }),
+    setWrite('invitations/TOK_LEGACY_01', {
+      groupId: str('g1'),
+      creatorId: str('alice'),
+      createdAt: ts(now),
+    }),
+  ], { admin: true });
+
+  assertDenied(
+    await commit('dave', [
+      updateWrite(
+        'groups/g1',
+        {
+          memberIds: arr([str('alice'), str('bob'), str('charlie'), str('dave')]),
+          inviteToken: str('TOK_EXPIRED_1'),
+        },
+        ['memberIds', 'inviteToken']
+      ),
+      setWrite(
+        'groups/g1/activities/member_joined_TOK_EXPIRED_1_dave',
+        {
+          groupId: str('g1'),
+          type: str('member_joined'),
+          actorId: str('dave'),
+          recordId: str('TOK_EXPIRED_1'),
+        },
+        ['createdAt']
+      ),
+    ]),
+    'expired invitation denied on join'
+  );
+
+  assertDenied(
+    await commit('dave', [
+      updateWrite(
+        'groups/g1',
+        {
+          memberIds: arr([str('alice'), str('bob'), str('charlie'), str('dave')]),
+          inviteToken: str('TOK_LEGACY_01'),
+        },
+        ['memberIds', 'inviteToken']
+      ),
+      setWrite(
+        'groups/g1/activities/member_joined_TOK_LEGACY_01_dave',
+        {
+          groupId: str('g1'),
+          type: str('member_joined'),
+          actorId: str('dave'),
+          recordId: str('TOK_LEGACY_01'),
+        },
+        ['createdAt']
+      ),
+    ]),
+    'invitation missing expiresAt denied on join'
   );
 
   // Member Bob can revoke remaining unused invitation TOK_OTHER_02
@@ -336,16 +427,16 @@ await runTest('1. Invitations + Atomic 3-write join batch (group update + member
   assertOk(await listDocs('alice', 'groups/g1/activities'), 'alice reads activities');
   assertOk(await listDocs('bob', 'groups/g1/activities'), 'bob reads activities');
   assertDenied(await listDocs('outsider', 'groups/g1/activities'), 'outsider cannot list activities');
-  assertDenied(await getDoc('outsider', 'groups/g1/activities/member_joined_TOK_USED_001'), 'outsider cannot get activity');
+  assertDenied(await getDoc('outsider', 'groups/g1/activities/member_joined_TOK_USED_001_bob'), 'outsider cannot get activity');
   assertDenied(await listDocs(null, 'groups/g1/activities'), 'unauthenticated cannot list activities');
   assertDenied(
     await commit('alice', [
-      updateWrite('groups/g1/activities/member_joined_TOK_USED_001', { recordId: str('HACK') }, ['recordId']),
+      updateWrite('groups/g1/activities/member_joined_TOK_USED_001_bob', { recordId: str('HACK') }, ['recordId']),
     ]),
     'activities cannot be updated'
   );
-  assertDenied(await deleteDoc('bob', 'groups/g1/activities/member_joined_TOK_USED_001'), 'activities cannot be deleted by non-creator bob');
-  assertDenied(await deleteDoc('outsider', 'groups/g1/activities/member_joined_TOK_USED_001'), 'activities cannot be deleted by outsider');
+  assertDenied(await deleteDoc('bob', 'groups/g1/activities/member_joined_TOK_USED_001_bob'), 'activities cannot be deleted by non-creator bob');
+  assertDenied(await deleteDoc('outsider', 'groups/g1/activities/member_joined_TOK_USED_001_bob'), 'activities cannot be deleted by outsider');
 });
 
 await runTest('2. Debts + debt_added activity rules (including actorName rejection)', async () => {
@@ -433,12 +524,32 @@ await runTest('2. Debts + debt_added activity rules (including actorName rejecti
     'valid debt_added batch allowed'
   );
 
-  // Debts cannot be updated or deleted by non-creators
+  // Debts cannot be updated directly, and outsiders cannot delete debts.
+  // (Debt creator / group creator deletion of open unconfirmed debts is covered in Test 9.)
   assertDenied(
     await commit('bob', [updateWrite('groups/g1/debts/d1', { amount: num(1) }, ['amount'])]),
     'debt update denied'
   );
-  assertDenied(await deleteDoc('bob', 'groups/g1/debts/d1'), 'debt delete denied');
+  assertDenied(await deleteDoc('outsider', 'groups/g1/debts/d1'), 'outsider debt delete denied');
+
+  // Non-creator member bob CANNOT delete a debt created by alice
+  assertOk(
+    await commit('alice', [
+      setWrite('groups/g1/debts/d_alice_only', {
+        groupId: str('g1'),
+        debtorId: str('bob'),
+        creditorId: str('alice'),
+        amount: num(25),
+        creatorId: str('alice'),
+        status: str('open'),
+      }, ['createdAt']),
+    ]),
+    'alice creates debt d_alice_only'
+  );
+  assertDenied(
+    await deleteDoc('bob', 'groups/g1/debts/d_alice_only'),
+    'non-creator member bob cannot delete alice debt'
+  );
 
   // Trip group Add debt reproduction: Ahas paid LKR 10,000, signed-in member Bob pays back (deterministic submissionId)
   await commit(null, [
@@ -1228,6 +1339,22 @@ await runTest('7. Creator-only permanent group deletion (subcollections, invitat
   assertDenied(await deleteDoc('alice', 'groups/g2/debts/d2'), 'alice cannot delete g2 debt');
   assertDenied(await deleteDoc('alice', 'groups/g2'), 'alice cannot delete g2');
 
+  // Non-creator member (bob) CANNOT set deleting: true on g1
+  assertDenied(
+    await commit('bob', [
+      updateWrite('groups/g1', { deleting: boolVal(true) }, ['deleting']),
+    ]),
+    'non-creator bob cannot set deleting flag on g1'
+  );
+
+  // Creator alice marks g1 as deleting before deleting confirmed payments/settled debts/subcollections
+  assertOk(
+    await commit('alice', [
+      updateWrite('groups/g1', { deleting: boolVal(true) }, ['deleting']),
+    ]),
+    'creator alice marks g1 deleting: true'
+  );
+
   // Seed 25 extra debts to verify multi-document batch deletes pass Firestore rules read caching
   const extraDebtSeeds = [];
   const extraDebtDeletes = [];
@@ -1536,7 +1663,22 @@ await runTest('8. Circular debtOffsets + atomic debt offset updates + debt_offse
     'carol final accept atomically applies offset across g1 & g2'
   );
 
-  // Once applied, offset request cannot be modified or deleted
+  // Once applied, offset request cannot be modified, re-applied, or deleted
+  assertDenied(
+    await commit('carol', [
+      updateWrite(
+        'debtOffsets/off1',
+        {
+          approvals: map({ alice: str('accepted'), bob: str('accepted'), carol: str('accepted') }),
+          status: str('applied'),
+          respondedBy: str('carol'),
+        },
+        ['approvals', 'status', 'respondedBy'],
+        ['appliedAt', 'updatedAt']
+      ),
+    ]),
+    'applied offset cannot be applied a second time'
+  );
   assertDenied(
     await commit('alice', [
       updateWrite('debtOffsets/off1', { status: str('cancelled'), respondedBy: str('alice') }, ['status', 'respondedBy']),
@@ -1544,6 +1686,234 @@ await runTest('8. Circular debtOffsets + atomic debt offset updates + debt_offse
     'applied offset cannot be cancelled'
   );
   assertDenied(await deleteDoc('alice', 'debtOffsets/off1'), 'offset requests cannot be deleted');
+
+  // Rejection flow using status/approval 'rejected' leaves debts unchanged
+  await commit(null, [
+    setWrite('debtOffsets/off_reject', {
+      currency: str('LKR'),
+      offsetAmount: num(70),
+      requesterId: str('alice'),
+      participantIds: arr([str('alice'), str('bob'), str('carol')]),
+      participantNames: map({ alice: str('Alice'), bob: str('Bob'), carol: str('Carol') }),
+      groupIds: arr([str('g1'), str('g2')]),
+      groupNames: map({ g1: str('Trip'), g2: str('House') }),
+      allocations: baseAllocations,
+      affectedDebtKeys: arr([str('g1/d_ab'), str('g2/d_bc'), str('g1/d_ca')]),
+      approvals: map({ alice: str('accepted'), bob: str('pending'), carol: str('pending') }),
+      status: str('pending'),
+    }),
+  ], { admin: true });
+  assertOk(
+    await commit('bob', [
+      updateWrite(
+        'debtOffsets/off_reject',
+        {
+          approvals: map({ alice: str('accepted'), bob: str('rejected'), carol: str('pending') }),
+          status: str('rejected'),
+          respondedBy: str('bob'),
+        },
+        ['approvals', 'status', 'respondedBy'],
+        ['updatedAt']
+      ),
+    ]),
+    'participant bob rejects offset request'
+  );
+});
+
+await runTest('9. Single-debt deletion, pending payment cancellation, and confirmed-payment protection', async () => {
+  await commit(null, [
+    setWrite('groups/g1', {
+      name: str('House'),
+      kind: str('shared'),
+      creatorId: str('alice'),
+      memberIds: arr([str('alice'), str('bob'), str('carol')]),
+      currency: str('LKR'),
+    }),
+    setWrite('groups/g1/debts/d_bob_open', {
+      groupId: str('g1'),
+      debtorId: str('carol'),
+      creditorId: str('bob'),
+      amount: num(300),
+      creatorId: str('bob'),
+      status: str('open'),
+      offsetAmount: num(0),
+      hasConfirmedPayment: boolVal(false),
+    }),
+    setWrite('groups/g1/payments/p_pending', {
+      groupId: str('g1'),
+      payerId: str('carol'),
+      recipientId: str('bob'),
+      amount: num(300),
+      status: str('pending'),
+      createdBy: str('carol'),
+      debtId: str('d_bob_open'),
+    }),
+    setWrite('groups/g1/debts/d_carol_open', {
+      groupId: str('g1'),
+      debtorId: str('bob'),
+      creditorId: str('carol'),
+      amount: num(150),
+      creatorId: str('carol'),
+      status: str('open'),
+      offsetAmount: num(0),
+      hasConfirmedPayment: boolVal(false),
+    }),
+    setWrite('groups/g1/debts/d_confirmed', {
+      groupId: str('g1'),
+      debtorId: str('bob'),
+      creditorId: str('alice'),
+      amount: num(500),
+      creatorId: str('alice'),
+      status: str('open'),
+      offsetAmount: num(0),
+      hasConfirmedPayment: boolVal(false),
+    }),
+    setWrite('groups/g1/payments/p_to_confirm', {
+      groupId: str('g1'),
+      payerId: str('bob'),
+      recipientId: str('alice'),
+      amount: num(100),
+      status: str('pending'),
+      createdBy: str('bob'),
+      debtId: str('d_confirmed'),
+    }),
+  ], { admin: true });
+
+  // Non-creator member Carol and outsider CANNOT delete Bob's debt or cancel pending payment via cancelledForDebtId
+  assertDenied(await deleteDoc('carol', 'groups/g1/debts/d_bob_open'), 'non-creator carol cannot delete bob debt');
+  assertDenied(await deleteDoc('outsider', 'groups/g1/debts/d_bob_open'), 'outsider cannot delete bob debt');
+  assertDenied(
+    await commit('carol', [
+      updateWrite(
+        'groups/g1/payments/p_pending',
+        { status: str('cancelled'), cancelledBy: str('carol'), cancelledForDebtId: str('d_bob_open') },
+        ['status', 'cancelledBy', 'cancelledForDebtId'],
+        ['cancelledAt']
+      ),
+      deleteWrite('groups/g1/debts/d_bob_open'),
+    ]),
+    'non-creator cannot cancel pending payment for debt delete'
+  );
+
+  // Debt creator Bob CAN atomically delete his open debt and cancel the linked pending payment
+  assertOk(
+    await commit('bob', [
+      updateWrite(
+        'groups/g1/payments/p_pending',
+        { status: str('cancelled'), cancelledBy: str('bob'), cancelledForDebtId: str('d_bob_open') },
+        ['status', 'cancelledBy', 'cancelledForDebtId'],
+        ['cancelledAt']
+      ),
+      deleteWrite('groups/g1/debts/d_bob_open'),
+    ]),
+    'debt creator bob deletes open debt and cancels linked pending payment'
+  );
+
+  // Group creator Alice CAN delete another member's open unconfirmed debt
+  assertOk(await deleteDoc('alice', 'groups/g1/debts/d_carol_open'), 'group creator alice deletes carol open debt');
+
+  // Confirming a payment atomically marks hasConfirmedPayment: true on the covered open debt
+  assertOk(
+    await commit('alice', [
+      updateWrite(
+        'groups/g1/payments/p_to_confirm',
+        { status: str('confirmed'), confirmedBy: str('alice') },
+        ['status', 'confirmedBy'],
+        ['confirmedAt']
+      ),
+      updateWrite(
+        'groups/g1/debts/d_confirmed',
+        { hasConfirmedPayment: boolVal(true), confirmedPaymentId: str('p_to_confirm') },
+        ['hasConfirmedPayment', 'confirmedPaymentId']
+      ),
+    ]),
+    'confirmPayment stamps hasConfirmedPayment on covered debt'
+  );
+
+  // Once hasConfirmedPayment == true, EVEN the group creator cannot delete the debt or confirmed payment on an active group
+  assertDenied(await deleteDoc('alice', 'groups/g1/debts/d_confirmed'), 'creator cannot delete debt with confirmed payment history');
+  assertDenied(await deleteDoc('alice', 'groups/g1/payments/p_to_confirm'), 'creator cannot delete confirmed payment on active group');
+  assertDenied(
+    await commit('alice', [
+      updateWrite('groups/g1/payments/p_to_confirm', { status: str('cancelled') }, ['status']),
+    ]),
+    'confirmed payment cannot be modified'
+  );
+});
+
+await runTest('10. Private owner-only users/{userId}/deviceTokens/{tokenId}', async () => {
+  // Owner alice creates valid Android token doc
+  assertOk(
+    await commit('alice', [
+      setWrite(
+        'users/alice/deviceTokens/tok_phone_1',
+        { token: str('fcm_token_valid_12345'), platform: str('android') },
+        ['updatedAt']
+      ),
+    ]),
+    'alice creates own device token'
+  );
+  assertOk(await getDoc('alice', 'users/alice/deviceTokens/tok_phone_1'), 'alice reads own device token');
+
+  // Other user & unauthenticated caller denied read/write/delete
+  assertDenied(await getDoc('bob', 'users/alice/deviceTokens/tok_phone_1'), 'bob cannot read alice device token');
+  assertDenied(await getDoc(null, 'users/alice/deviceTokens/tok_phone_1'), 'unauthenticated cannot read device token');
+  assertDenied(
+    await commit('bob', [
+      setWrite(
+        'users/alice/deviceTokens/tok_evil',
+        { token: str('fcm_token_spoof_12345'), platform: str('android') },
+        ['updatedAt']
+      ),
+    ]),
+    'bob cannot write alice device token'
+  );
+  assertDenied(await deleteDoc('bob', 'users/alice/deviceTokens/tok_phone_1'), 'bob cannot delete alice device token');
+
+  // Invalid platform, too-short token, and non-server updatedAt denied
+  assertDenied(
+    await commit('alice', [
+      setWrite(
+        'users/alice/deviceTokens/tok_bad_plat',
+        { token: str('fcm_token_valid_12345'), platform: str('blackberry') },
+        ['updatedAt']
+      ),
+    ]),
+    'invalid platform denied'
+  );
+  assertDenied(
+    await commit('alice', [
+      setWrite(
+        'users/alice/deviceTokens/tok_short',
+        { token: str('short'), platform: str('android') },
+        ['updatedAt']
+      ),
+    ]),
+    'too-short token denied'
+  );
+  assertDenied(
+    await commit('alice', [
+      setWrite(
+        'users/alice/deviceTokens/tok_bad_ts',
+        { token: str('fcm_token_valid_12345'), platform: str('android'), updatedAt: ts(new Date()) }
+      ),
+    ]),
+    'non-server updatedAt denied'
+  );
+
+  // Owner updates and deletes own device token
+  assertOk(
+    await commit('alice', [
+      updateWrite(
+        'users/alice/deviceTokens/tok_phone_1',
+        { token: str('fcm_token_refreshed_999'), platform: str('android') },
+        ['token', 'platform'],
+        ['updatedAt']
+      ),
+    ]),
+    'alice updates own device token'
+  );
+  assertOk(await deleteDoc('alice', 'users/alice/deviceTokens/tok_phone_1'), 'alice deletes own device token');
 });
 
 console.log(`\nFirestore Rules Emulator Tests: ${passed} passed, ${failed} failed`);
